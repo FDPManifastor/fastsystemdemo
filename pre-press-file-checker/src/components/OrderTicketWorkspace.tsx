@@ -1,7 +1,7 @@
 import { BRANCH_DETAILS } from '../utils/branches';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Calculator, Eraser, QrCode, Paperclip, Plus, Printer, Save, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Calculator, Eraser, QrCode, Paperclip, Plus, Printer, Save, Send, Shirt, ShieldCheck, Trash2, X } from 'lucide-react';
 import { PrintProduct } from '../types';
 import { FDLogo } from './FDLogo';
 import type { CatalogProduct } from '../utils/pricing';
@@ -19,6 +19,9 @@ import {
 } from './ticket/TicketTools';
 import { TshirtApplied, TshirtCalculatorPanel } from './tshirt/TshirtCalculatorPanel';
 import { CustomApplied, CustomKind, CustomProductMenu, CustomProductPanel } from './ticket/CustomProductPanel';
+import type { TshirtTicketResult } from './tshirt/TshirtDesigner';
+
+const TshirtDesigner = lazy(() => import('./tshirt/TshirtDesigner'));
 
 interface TicketStaff {
   id: string;
@@ -49,6 +52,10 @@ interface TicketLine {
   lineId?: string;
   /** Uploadlink voor de klant (QR) terwijl de bon nog wordt gemaakt. */
   draftToken: string;
+  /** Extra bestanden bij deze regel (bijv. de losse T-shirtopdrukken); worden na opslaan bij het product gezet. */
+  extraFiles?: File[];
+  /** T-shirtontwerp uit de ontwerper (JSON: kleur, maten, opdrukken). */
+  tshirt?: string;
 }
 
 interface TicketFileStatus {
@@ -385,6 +392,8 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   const [calculatorIndex, setCalculatorIndex] = useState<number | null>(null);
   const [customMenuOpen, setCustomMenuOpen] = useState(false);
   const [customPanel, setCustomPanel] = useState<{ index: number; kind: CustomKind } | null>(null);
+  /** Regel waarvoor de T-shirtontwerper open staat. */
+  const [tshirtDesignerIndex, setTshirtDesignerIndex] = useState<number | null>(null);
   const [prepressIndex, setPrepressIndex] = useState<number | null>(null);
   const [uploadStates, setUploadStates] = useState<Record<number, 'uploading' | 'done' | 'error'>>({});
   const [receivedFiles, setReceivedFiles] = useState<Record<string, TicketFileStatus[]>>({});
@@ -459,7 +468,40 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setCustomMenuOpen(false);
     setCalculatorIndex(null);
     setSpecOpenIndex(null);
+    // T-shirt: direct de ontwerper openen (opdrukken plaatsen op het shirt); de snelle calculator zit daarin.
+    if (kind === 'tshirt') {
+      setCustomPanel(null);
+      setTshirtDesignerIndex(index);
+      return;
+    }
     setCustomPanel({ index, kind });
+  };
+
+  /** Ontwerp uit de T-shirtontwerper in de regel zetten: prijs, proefbeeld als hoofdbestand en de losse opdrukken. */
+  const applyTshirtDesign = (lineIndex: number, result: TshirtTicketResult) => {
+    const [mainFile, ...otherProofs] = result.proofs.length ? result.proofs : result.designFiles;
+    const extras = result.proofs.length ? [...otherProofs, ...result.designFiles] : otherProofs;
+    updateLine(lineIndex, {
+      description: result.description,
+      productId: '',
+      category: 'T-shirt',
+      width: String(result.widthMm),
+      height: String(result.heightMm),
+      printSides: result.printSides,
+      quantity: String(result.quantity),
+      price: (result.total / result.quantity).toFixed(2).replace('.', ','),
+      vatIncluded: true,
+      fixedTotal: result.total,
+      sku: '',
+      priceSource: result.source,
+      file: mainFile ?? null,
+      originalFile: mainFile ?? null,
+      prepressBleed: undefined,
+      prepressNote: '',
+      extraFiles: extras,
+      tshirt: result.tshirtJson,
+    });
+    setTshirtDesignerIndex(null);
   };
 
   const applyCustomProduct = (lineIndex: number, applied: CustomApplied) => {
@@ -502,6 +544,24 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     return response;
   };
 
+  /** Hoofdbestand plus eventuele extra bestanden (T-shirtopdrukken) bij een productregel zetten. */
+  const uploadLineFiles = async (token: string, line: TicketLine) => {
+    let ok = true;
+    if (line.file) {
+      const response = await postProductFile(token, line);
+      ok = response.ok;
+    }
+    for (const extra of line.extraFiles || []) {
+      try {
+        const response = await postProductFile(token, { file: extra, prepressNote: '' });
+        if (!response.ok) ok = false;
+      } catch {
+        ok = false;
+      }
+    }
+    return ok;
+  };
+
   const chooseFile = (lineIndex: number, file: File | null) => {
     setError('');
     if (file && file.size > MAX_UPLOAD_BYTES) {
@@ -512,7 +572,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       setError('Kies een PDF-, PNG- of JPG-bestand.');
       return;
     }
-    updateLine(lineIndex, { file, originalFile: file, prepressBleed: undefined, prepressNote: '' });
+    updateLine(lineIndex, { file, originalFile: file, prepressBleed: undefined, prepressNote: '', ...(file ? {} : { extraFiles: [] }) });
     if (file) setPrepressIndex(lineIndex);
   };
 
@@ -591,6 +651,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         sku: String(line.sku || ''),
         priceSource: String(line.priceSource || ''),
         prepressNote: String(line.prepressNote || ''),
+        ...(typeof line.tshirt === 'string' ? { tshirt: line.tshirt } : {}),
       })));
     } catch {
       setError('De productregels van deze bon konden niet worden geladen.');
@@ -652,7 +713,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       const data = {
         ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress,
         assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes,
-        lines: lines.map(({ file: _file, ...line }) => line),
+        lines: lines.map(({ file: _file, originalFile: _original, extraFiles: _extra, ...line }) => line),
       };
       window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), data }));
     } catch {
@@ -908,6 +969,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         ...(line.priceSource ? { priceSource: line.priceSource } : {}),
         ...(line.lineId ? { id: line.lineId } : {}),
         ...((line.file || line.lineId) && line.prepressNote ? { prepressNote: line.prepressNote } : {}),
+        ...(line.tshirt ? { tshirt: line.tshirt } : {}),
       }));
 
     if (totals.incomplete || totals.invalid || validLines.length === 0) {
@@ -993,10 +1055,9 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         let failed = 0;
         for (const [index, line] of usedLines.entries()) {
           const token = savedLines[index]?.uploadToken;
-          if (!line.file || !token) continue;
+          if ((!line.file && !line.extraFiles?.length) || !token) continue;
           try {
-            const uploadResponse = await postProductFile(token, line);
-            if (!uploadResponse.ok) failed += 1;
+            if (!(await uploadLineFiles(token, line))) failed += 1;
           } catch {
             failed += 1;
           }
@@ -1019,14 +1080,13 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
 
       // Bestanden die bij een product zijn toegevoegd direct aan dat product koppelen.
       const pending = usedLines
-        .map((line, index) => ({ file: line.file, line, index, token: uploadLinks[index]?.uploadToken }))
-        .filter((entry): entry is { file: File; line: typeof usedLines[number]; index: number; token: string } => Boolean(entry.file && entry.token));
+        .map((line, index) => ({ line, index, token: uploadLinks[index]?.uploadToken }))
+        .filter((entry): entry is { line: typeof usedLines[number]; index: number; token: string } => Boolean((entry.line.file || entry.line.extraFiles?.length) && entry.token));
       setUploadStates(Object.fromEntries(pending.map((entry) => [entry.index, 'uploading' as const])));
       for (const entry of pending) {
         let uploaded = false;
         try {
-          const uploadResponse = await postProductFile(entry.token, entry.line);
-          uploaded = uploadResponse.ok;
+          uploaded = await uploadLineFiles(entry.token, entry.line);
         } catch (uploadError) {
           console.error('Bestand uploaden mislukt:', uploadError);
         }
@@ -1504,6 +1564,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                       <span className="inline-flex min-w-0 items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 py-0.5 pl-0.5 pr-1">
                         <FileThumb file={line.file} fileName={line.file.name} size={30} />
                         <span className="max-w-[11rem] truncate font-semibold text-emerald-900" title={line.file.name}>{line.file.name}</span>
+                        {Boolean(line.extraFiles?.length) && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900" title={line.extraFiles!.map((file) => file.name).join('\n')}>+{line.extraFiles!.length} bestanden</span>}
                         <button type="button" onClick={() => setPrepressIndex(index)} className="inline-flex items-center gap-1 rounded bg-slate-900 px-2 py-1 font-bold text-white hover:bg-slate-700">
                           <ShieldCheck className="h-3.5 w-3.5" /> {line.prepressNote ? 'Gecheckt' : 'Pre-press check'}
                         </button>
@@ -1539,6 +1600,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                         )}
                       </span>
                     )}
+                    {calculatorKindFor(line) === 'tshirt' && (
+                      <button type="button" onClick={() => setTshirtDesignerIndex(index)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-bold text-slate-700 hover:bg-slate-50">
+                        <Shirt className="h-3.5 w-3.5" /> {line.tshirt ? 'Nieuw ontwerp maken' : 'Ontwerp op shirt plaatsen'}
+                      </button>
+                    )}
                     {line.priceSource && <span className="text-[10px] text-slate-400">Prijs: {line.priceSource}</span>}
                   </div>
                 </div>
@@ -1571,7 +1637,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                   <p className="py-1 text-base font-semibold tabular-nums">{money(totals.lineTotals[index] ?? 0)}</p>
                 </div>
 
-                <button type="button" aria-label={`Regel ${index + 1} verwijderen`} disabled={lines.length === 1} onClick={() => { setCustomPanel(null); setLines((current) => current.filter((_, row) => row !== index)); }} className="flex h-8 w-8 items-center justify-center justify-self-end rounded-md text-slate-400 hover:bg-rose-50 hover:text-[#e31c24] disabled:cursor-not-allowed disabled:opacity-30">
+                <button type="button" aria-label={`Regel ${index + 1} verwijderen`} disabled={lines.length === 1} onClick={() => { setCustomPanel(null); setTshirtDesignerIndex(null); setLines((current) => current.filter((_, row) => row !== index)); }} className="flex h-8 w-8 items-center justify-center justify-self-end rounded-md text-slate-400 hover:bg-rose-50 hover:text-[#e31c24] disabled:cursor-not-allowed disabled:opacity-30">
                   <Trash2 className="h-4 w-4" />
                 </button>
 
@@ -1734,6 +1800,16 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
           </button>
         </div>
       </form>
+      {tshirtDesignerIndex !== null && lines[tshirtDesignerIndex] && (
+        <Suspense fallback={<div className="fixed inset-0 z-[60] flex items-center justify-center bg-white/80 text-sm font-bold text-slate-600">T-shirtontwerper laden…</div>}>
+          <TshirtDesigner
+            mode="ticket"
+            onBack={() => setTshirtDesignerIndex(null)}
+            onAddToTicket={(result) => applyTshirtDesign(tshirtDesignerIndex, result)}
+            onQuickCalculator={() => { setCustomPanel({ index: tshirtDesignerIndex, kind: 'tshirt' }); setTshirtDesignerIndex(null); }}
+          />
+        </Suspense>
+      )}
       {prepressIndex !== null && lines[prepressIndex]?.file && (
         <TicketPrepressModal
           file={lines[prepressIndex].file!}

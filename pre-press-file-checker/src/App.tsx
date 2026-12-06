@@ -56,7 +56,7 @@ const TicketProductUploadPortal = lazy(() => import('./components/TicketProductU
 const TshirtDesigner = lazy(() => import('./components/tshirt/TshirtDesigner'));
 const lazyFallback = <div className="p-6 text-center text-sm text-slate-500" role="status">Laden…</div>;
 import { FileThumb } from './components/ticket/TicketTools';
-import { TshirtOrderBox } from './components/tshirt/TshirtOrderBox';
+import { TshirtLineSummary, TshirtOrderBox } from './components/tshirt/TshirtOrderBox';
 
 function TrackingQr({ value, size = 150 }: { value: string; size?: number }) {
   const [src, setSrc] = useState<string>('');
@@ -4178,6 +4178,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                   )}
                                                   {line.priceSource && <span className="block text-[9px] text-slate-400">Prijs: {line.priceSource}</span>}
                                                   {line.prepressNote && <span className="block text-[9px] text-emerald-700">Pre-press: {line.prepressNote}</span>}
+                                                  {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
                                                   {line.uploadToken && (() => {
                                                     const qrKey = `${order.id}:${line.id || index}`;
                                                     const uploadUrl = `${window.location.origin}/klantportal?token=${encodeURIComponent(line.uploadToken)}`;

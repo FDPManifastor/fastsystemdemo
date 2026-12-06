@@ -61,3 +61,26 @@ export function TshirtOrderBox({ order }: { order: Record<string, any> }) {
     </div>
   );
 }
+
+/** Korte samenvatting van een T-shirtontwerp bij een regel op de opdrachtbon: kleur, maten en plaats/maat per opdruk. */
+export function TshirtLineSummary({ json }: { json: unknown }) {
+  const data = useMemo(() => {
+    try {
+      return JSON.parse(String(json)) as { spec: TshirtSpec; designs?: StoredDesign[] };
+    } catch {
+      return null;
+    }
+  }, [json]);
+  if (!data?.spec) return null;
+  const designs = Array.isArray(data.designs) ? data.designs : [];
+  return (
+    <span className="mt-0.5 block rounded bg-sky-50 px-1.5 py-1 text-[9px] text-sky-900">
+      <strong>T-shirt {data.spec.ownShirts ? 'eigen shirt klant' : TSHIRT_COLORS[data.spec.color]?.name.toLowerCase()}</strong> · {sizesSummary(data.spec.sizes)}
+      {designs.map((design, index) => (
+        <span key={design.id} className="block">
+          {index + 1}. {design.side === 'voor' ? 'Voor' : 'Achter'} {cm(design.widthMm)} × {cm(design.heightMm)} cm · {cm(Math.abs(design.xMm))} cm {design.xMm < -5 ? 'rechts (drager)' : design.xMm > 5 ? 'links (drager)' : 'midden'}, {cm(design.yMm - design.heightMm / 2)} cm onder kraag
+        </span>
+      ))}
+    </span>
+  );
+}
