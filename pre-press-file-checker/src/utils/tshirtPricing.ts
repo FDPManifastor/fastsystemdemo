@@ -220,3 +220,19 @@ export function printsFromDesigns(designs: Pick<TshirtDesign, 'side' | 'widthMm'
     .sort((a, b) => (a.side === b.side ? 0 : a.side === 'voor' ? -1 : 1))
     .map((design) => ({ side: design.side, format: formatForSize(design.widthMm, design.heightMm) ?? 'a3' }));
 }
+
+/** T-shirtontwerp bij een regel op de opdrachtbon (spec + geplaatste opdrukken, zonder afbeeldingen). Geeft null bij ongeldige invoer. */
+export function normalizeTshirtLineJson(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 8000) return null;
+  let raw: any;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  const designs = parseTshirtDesigns(raw?.designs);
+  if (!designs) return null;
+  const spec = parseTshirtSpec({ ...(raw?.spec || {}), prints: printsFromDesigns(designs) });
+  if (!spec) return null;
+  return JSON.stringify({ spec, designs });
+}

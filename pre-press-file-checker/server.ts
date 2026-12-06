@@ -6,7 +6,7 @@ import { createServer as createViteServer } from "vite";
 import { createStorage, type NewFile, type Order } from "./storage";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
-import { calculateTshirtPrice, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
+import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
 
 const PORT = Number(process.env.PORT || 3000);
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
@@ -54,7 +54,8 @@ function safeCompare(a: string, b: string) {
 }
 
 function throttled(req: express.Request, res: express.Response, next: express.NextFunction, maxRequests: number) {
-  const key = getClientIp(req);
+  // Eigen teller per route: anders telt elk ander API-verzoek (bijv. het backoffice) mee voor de strengere limiet van een upload.
+  const key = `${req.method} ${req.route?.path ?? "api"} ${getClientIp(req)}`;
   const now = Date.now();
   const existing = rateLimitMap.get(key) || { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
 
@@ -495,7 +496,8 @@ async function startServer() {
           )) ||
           (product.sku !== undefined && (typeof product.sku !== "string" || product.sku.length > 100)) ||
           (product.priceSource !== undefined && (typeof product.priceSource !== "string" || product.priceSource.length > 300)) ||
-          (product.prepressNote !== undefined && (typeof product.prepressNote !== "string" || product.prepressNote.length > 300))
+          (product.prepressNote !== undefined && (typeof product.prepressNote !== "string" || product.prepressNote.length > 300)) ||
+          (product.tshirt !== undefined && !normalizeTshirtLineJson(product.tshirt))
         )) return null;
         safeData.products_json = JSON.stringify(products.map((product: any) => ({
           description: product.description.trim(),
@@ -510,7 +512,9 @@ async function startServer() {
           ...(typeof product.fixedTotal === "number" ? { fixedTotal: product.fixedTotal } : {}),
           ...(product.sku ? { sku: product.sku } : {}),
           ...(product.priceSource ? { priceSource: product.priceSource } : {}),
-          ...(product.prepressNote ? { prepressNote: product.prepressNote } : {})
+          ...(product.prepressNote ? { prepressNote: product.prepressNote } : {}),
+          // T-shirtontwerp (kleur, maten, plaats en maat van elke opdruk) uit de ontwerper op de bon.
+          ...(product.tshirt !== undefined ? { tshirt: normalizeTshirtLineJson(product.tshirt) } : {})
         })));
       } catch {
         return null;
@@ -1443,7 +1447,8 @@ async function startServer() {
     return res.json({ success: true });
   }));
 
-  app.post("/api/public/orders/:uploadToken/product-files", rateLimit(10), asyncRoute(async (req, res) => {
+  // Ruimer: bij een T-shirt worden meerdere bestanden (opdrukken + proefbeelden) na elkaar bij één regel gezet.
+  app.post("/api/public/orders/:uploadToken/product-files", rateLimit(60), asyncRoute(async (req, res) => {
     const uploadToken = req.params.uploadToken;
     if (!/^[a-f0-9]{48}$/.test(uploadToken)) {
       return res.status(404).json({ error: "Product upload link not found." });
