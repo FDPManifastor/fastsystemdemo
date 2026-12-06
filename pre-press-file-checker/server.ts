@@ -4,6 +4,8 @@ import fs from "fs";
 import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
 import { createStorage, type NewFile, type Order } from "./storage";
+import { withOrderNotifications } from "./orderNotifications";
+import { setupPortalAnalytics } from "./portalAnalytics";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
 import { KNOWN_STATUSES, customerStatusText } from "./src/utils/statuses";
@@ -17,7 +19,7 @@ const RATE_LIMIT_MAX_REQUESTS = 120;
 const MAX_CUSTOMER_FILE_BYTES = 20 * 1024 * 1024;
 const AUTH_RATE_LIMIT_MAX_REQUESTS = 20;
 
-const storage = createStorage();
+const storage = withOrderNotifications(createStorage());
 const catalog = createCatalog(storage);
 const projectMap = createProjectMap();
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -277,6 +279,8 @@ async function startServer() {
   app.use((req, res, next) => (req.method === "POST" && req.path === "/api/orders" ? tshirtOrderJson(req, res, next) : next()));
   app.use(express.json({ limit: "20mb" }));
   app.use(express.urlencoded({ limit: "32kb", extended: true }));
+  // Bezoekersanalyse (portaal + werkplaats): vóór de algemene limiet, zodat tracking geen gewone verzoeken blokkeert.
+  setupPortalAnalytics(app, getSessionInfo);
   app.use("/api", rateLimit(RATE_LIMIT_MAX_REQUESTS));
   app.use("/api", requireSameOrigin);
 

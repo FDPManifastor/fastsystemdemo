@@ -2,6 +2,10 @@ import {StrictMode, lazy, Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { installAnalytics } from './utils/analytics';
+
+// Anonieme bezoekersanalyse (klantenportaal + werkplaats), zie src/utils/analytics.ts.
+installAnalytics();
 
 const ProjectMap = lazy(() => import('./components/ProjectMap.tsx'));
 const SystemMap = lazy(() => import('./components/SystemMap.tsx'));
