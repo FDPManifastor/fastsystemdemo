@@ -169,7 +169,8 @@ export default function TshirtDesigner({
       if (totalBytes > TSHIRT_MAX_TOTAL_BYTES) throw new Error('Samen zijn de bestanden te groot (max 40 MB). Maak een bestand kleiner of lever het aan in de winkel.');
       const first = sideDesigns.length === 0;
       // Eerste opdruk groot in het midden; extra opdrukken klein op de borst of in de nek.
-      const box = first ? { width: 250, height: 300 } : { width: 90, height: 90 };
+      // Standaard binnen A4 (21 × 30 cm), zodat de eerste opdruk niet ongemerkt in de A3-prijs valt.
+      const box = first ? { width: 210, height: 297 } : { width: 90, height: 90 };
       const ratio = image.pixelWidth / image.pixelHeight;
       let widthMm = ratio > box.width / box.height ? box.width : box.height * ratio;
       let heightMm = widthMm / ratio;
