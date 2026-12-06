@@ -6,6 +6,7 @@ import { createServer as createViteServer } from "vite";
 import { createStorage, type NewFile, type Order } from "./storage";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
+import { KNOWN_STATUSES, customerStatusText } from "./src/utils/statuses";
 import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
 
 const PORT = Number(process.env.PORT || 3000);
@@ -367,10 +368,12 @@ async function startServer() {
         }))
       };
     }
-    result.history = (Array.isArray(order.history) ? order.history : []).slice(-30).map((entry: any) => ({
+    // Interne notities nooit naar de klant (ook niet via de opdrachtbon-statuspagina).
+    result.history = (Array.isArray(order.history) ? order.history : []).filter((entry: any) => !entry?.internal).slice(-30).map((entry: any) => ({
       date: entry.date,
       status: String(entry.status || "").slice(0, 100),
-      note: String(entry.note || "").slice(0, 500)
+      note: String(entry.note || "").slice(0, 500),
+      ...(entry.message ? { message: true } : {})
     }));
     return result;
   }
@@ -386,7 +389,7 @@ async function startServer() {
   const ticketOrderFields = [
     "order_type", "order_number", "contact_person", "client_address", "client_postcode_city", "delivery_date", "delivery_method", "delivery_address",
     "assisted_by", "order_status", "payment_status", "products_json", "subtotal", "vat", "grand_total",
-    "prepayment", "remaining", "customer_approved", "notes", "internal_notes"
+    "prepayment", "remaining", "customer_approved", "notes", "internal_notes", "rush", "ready_time", "offset"
   ];
 
   function isValidInlineImage(value: unknown) {
@@ -455,6 +458,9 @@ async function startServer() {
       if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > maxValue)) return null;
     }
     if (safeData.customer_approved !== undefined && typeof safeData.customer_approved !== "boolean") return null;
+    if (safeData.rush !== undefined && typeof safeData.rush !== "boolean") return null;
+    if (safeData.offset !== undefined && safeData.offset !== null && typeof safeData.offset !== "boolean") return null;
+    if (safeData.ready_time !== undefined && safeData.ready_time !== "" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(safeData.ready_time))) return null;
     if (safeData.delivery_method !== undefined && !["Afhalen", "Bezorgen"].includes(String(safeData.delivery_method))) return null;
     if (safeData.order_status !== undefined && ![
       "Nieuw", "Wacht op klantinformatie", "Wacht op betaling", "Wacht op goedkeuring", "In productie",
@@ -1142,13 +1148,24 @@ async function startServer() {
 
   app.put("/api/orders/:id", requireStaffSession, asyncRoute(async (req, res) => {
     const info = res.locals.session as SessionInfo;
-    const { status, note, assignedStaff, payment, sharedWith, moveToBranch, edit, logNote, extraInfo, helpRequest, actingAs, prepressCheck } = req.body || {};
+    const { status, note, assignedStaff, payment, sharedWith, moveToBranch, edit, logNote, extraInfo, helpRequest, actingAs, prepressCheck, workTask, workDone, customerMessage, rush, readyTime, offset, production } = req.body || {};
     const actor = await resolveActor(info, actingAs);
     const current = await storage.getOrder(req.params.id);
     if (!current || !canSeeOrder(current, info)) return res.status(404).json({ error: "Order not found." });
     if ((edit !== undefined || sharedWith !== undefined || moveToBranch !== undefined) && !hasPerm(info, "bon_aanpassen")) return denyPerm(res);
     if (payment !== undefined && !hasPerm(info, "betaling")) return denyPerm(res);
-    if ((status !== undefined || note !== undefined || assignedStaff !== undefined || logNote !== undefined || extraInfo !== undefined || helpRequest !== undefined) && !hasPerm(info, "status_wijzigen")) return denyPerm(res);
+    if ((status !== undefined || note !== undefined || assignedStaff !== undefined || logNote !== undefined || extraInfo !== undefined || helpRequest !== undefined || workTask !== undefined || workDone !== undefined || customerMessage !== undefined || rush !== undefined || readyTime !== undefined || offset !== undefined || production !== undefined) && !hasPerm(info, "status_wijzigen")) return denyPerm(res);
+    if (customerMessage !== undefined && (typeof customerMessage !== "string" || !customerMessage.trim() || customerMessage.length > 2000)) return res.status(400).json({ error: "Typ een bericht voor de klant (maximaal 2000 tekens)." });
+    if (rush !== undefined && typeof rush !== "boolean") return res.status(400).json({ error: "Ongeldige waarde voor ultraspoed." });
+    if (readyTime !== undefined && readyTime !== "" && (typeof readyTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(readyTime))) return res.status(400).json({ error: "Vul een tijd in als 14:30." });
+    if (offset !== undefined && offset !== null && typeof offset !== "boolean") return res.status(400).json({ error: "Ongeldige waarde voor offset." });
+    if (production !== undefined && (typeof production !== "object" || production === null || Array.isArray(production)
+      || (production.ref !== undefined && (typeof production.ref !== "string" || production.ref.length > 100))
+      || (production.expected !== undefined && production.expected !== "" && (typeof production.expected !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(production.expected))))) {
+      return res.status(400).json({ error: "Ongeldig productienummer of datum." });
+    }
+    if (workTask !== undefined && (typeof workTask !== "string" || workTask.length > 2000)) return res.status(400).json({ error: "De werkopdracht is te lang (maximaal 2000 tekens)." });
+    if (workDone !== undefined && typeof workDone !== "boolean") return res.status(400).json({ error: "Ongeldige waarde voor 'gedaan'." });
     if (extraInfo !== undefined && (typeof extraInfo !== "string" || extraInfo.length > 3000)) return res.status(400).json({ error: "De extra info is te lang (maximaal 3000 tekens)." });
     if (logNote !== undefined && (typeof logNote !== "string" || logNote.length > 500)) return res.status(400).json({ error: "Invalid note." });
     if ((sharedWith !== undefined || moveToBranch !== undefined || edit !== undefined) && !canManageOrder(current, info)) {
@@ -1218,8 +1235,8 @@ async function startServer() {
         return res.status(400).json({ error: "Ongeldige hulpvraag." });
       }
     }
-    if (status !== undefined && (typeof status !== "string" || status.length > 100)) {
-      return res.status(400).json({ error: "Invalid status." });
+    if (status !== undefined && (typeof status !== "string" || !KNOWN_STATUSES.includes(status))) {
+      return res.status(400).json({ error: "Onbekende status." });
     }
     if (note !== undefined && (typeof note !== "string" || note.length > 2000)) {
       return res.status(400).json({ error: "Invalid note." });
@@ -1234,11 +1251,15 @@ async function startServer() {
       const historyStart = order.history.length;
       if (status) {
         order.status = status;
+        // De klant ziet bij een statuswijziging alleen de vaste, vriendelijke zin voor die status.
+        // Een eigen bericht aan de klant gaat los, via customerMessage.
         order.history.push({
           date: new Date().toISOString(),
           status,
-          note: note || `Status gewijzigd van ${oldStatus} naar ${status}.`
-        });
+          note: note || customerStatusText(status, order),
+          ...(actor ? { by: actor } : {}),
+          ...(oldStatus === status ? {} : { from: oldStatus })
+        } as any);
       }
 
       if (payment) {
@@ -1301,6 +1322,39 @@ async function startServer() {
 
       if (typeof logNote === "string" && logNote.trim()) {
         order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: logNote.trim(), internal: true });
+      }
+
+      if (typeof customerMessage === "string") {
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: customerMessage.trim(), message: true, ...(actor ? { by: actor } : {}) } as any);
+      }
+      if (typeof rush === "boolean") {
+        (order as any).rush = rush;
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: rush ? "Ultraspoed aangezet." : "Ultraspoed uitgezet.", internal: true });
+      }
+      if (typeof readyTime === "string") (order as any).ready_time = readyTime;
+      if (offset !== undefined) {
+        (order as any).offset = offset;
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: offset ? "Gemarkeerd als offsetopdracht." : "Geen offsetopdracht.", internal: true });
+      }
+      if (production) {
+        const current = (order as any).production || {};
+        (order as any).production = {
+          ref: typeof production.ref === "string" ? production.ref.trim() : current.ref || "",
+          expected: typeof production.expected === "string" ? production.expected : current.expected || "",
+        };
+        const p = (order as any).production;
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Productie: ${p.ref ? `productienummer ${p.ref}` : "geen productienummer"}${p.expected ? `, verwacht gereed ${p.expected}` : ""}.`, internal: true });
+      }
+
+      // Werkopdracht: wat er gedaan moet worden, met een eigen "gedaan"-vinkje (los van "opdracht afgerond").
+      if (typeof workTask === "string") {
+        (order as any).workTask = workTask.trim();
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: workTask.trim() ? "Werkopdracht aangepast." : "Eigen werkopdracht verwijderd (automatische tekst wordt gebruikt).", internal: true });
+      }
+      if (typeof workDone === "boolean") {
+        const now = new Date().toISOString();
+        (order as any).workDone = workDone ? { by: actor || undefined, at: now } : null;
+        order.history.push({ date: now, status: order.status || "Ingediend", note: workDone ? "Werk gedaan." : "Werk teruggezet naar 'nog te doen'.", internal: true });
       }
 
       if (typeof extraInfo === "string") {
