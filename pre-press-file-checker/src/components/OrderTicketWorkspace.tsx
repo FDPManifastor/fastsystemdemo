@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { Calculator, Eraser, QrCode, Paperclip, Plus, Printer, Save, Send, Shirt, ShieldCheck, Trash2, X } from 'lucide-react';
 import { PrintProduct } from '../types';
 import { FDLogo } from './FDLogo';
+import { addWorkdays, OFFSET_WORKDAYS, parseDay, RUSH_CUTOFF_HOUR, shortDate, startOfDay, toIsoDay } from '../utils/deadlines';
 import type { CatalogProduct } from '../utils/pricing';
 import { calculateSelfservicePrint, SELFSERVICE_PAPER } from '../utils/pricing';
 import {
@@ -364,6 +365,9 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   const [deliveryDate, setDeliveryDate] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<'Afhalen' | 'Bezorgen'>('Afhalen');
   const [deliveryAddress, setDeliveryAddress] = useState('');
+  /** Ultraspoed: voor 12:00 besteld = vandaag klaar, soms binnen een uur. */
+  const [rush, setRush] = useState(false);
+  const [readyTime, setReadyTime] = useState('');
   const [assignedStaff, setAssignedStaff] = useState('');
   const [helpedBy, setHelpedBy] = useState('');
   const [status, setStatus] = useState('Nieuw');
@@ -620,6 +624,8 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setDeliveryDate(String(o.delivery_date || ''));
     setDeliveryMethod(o.delivery_method === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
     setDeliveryAddress(String(o.delivery_address || ''));
+    setRush(Boolean(o.rush));
+    setReadyTime(String(o.ready_time || ''));
     setHelpedBy(String(o.assisted_by || ''));
     setAssignedStaff(String(o.assignedStaff || ''));
     setStatus(String(o.order_status || 'Nieuw'));
@@ -686,6 +692,8 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       setDeliveryDate(String(d.deliveryDate ?? ''));
       setDeliveryMethod(d.deliveryMethod === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
       setDeliveryAddress(String(d.deliveryAddress ?? ''));
+      setRush(Boolean(d.rush));
+      setReadyTime(String(d.readyTime ?? ''));
       setAssignedStaff(String(d.assignedStaff ?? ''));
       setHelpedBy(String(d.helpedBy ?? ''));
       if (typeof d.status === 'string') setStatus(d.status);
@@ -711,7 +719,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         return;
       }
       const data = {
-        ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress,
+        ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress, rush, readyTime,
         assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes,
         lines: lines.map(({ file: _file, originalFile: _original, extraFiles: _extra, ...line }) => line),
       };
@@ -719,7 +727,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     } catch {
       // Opslag vol of geblokkeerd: de bon blijft gewoon werken, alleen zonder concept.
     }
-  }, [ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress, assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes, lines, createdTicket, draftReady]);
+  }, [ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress, rush, readyTime, assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes, lines, createdTicket, draftReady]);
 
   const startDraftUpload = async (lineIndex: number) => {
     const line = lines[lineIndex];
@@ -1020,6 +1028,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       delivery_date: deliveryDate,
       delivery_method: deliveryMethod,
       delivery_address: finalDeliveryAddress,
+      ...(publicAccess ? {} : { rush, ready_time: rush ? readyTime : '' }),
       assisted_by: helper,
       ...(!editOrder && branch ? { branch } : {}),
       order_status: publicAccess ? 'Nieuw' : status,
@@ -1776,6 +1785,48 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                 </select>
               </div>
             </div>
+            {!publicAccess && (
+              <div className={`flex flex-wrap items-center gap-3 rounded-lg border-2 p-3 sm:col-span-2 ${rush ? 'border-fuchsia-500 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !rush;
+                    setRush(next);
+                    if (next) setDeliveryDate(toIsoDay(new Date()));
+                  }}
+                  aria-pressed={rush}
+                  className={`min-h-[44px] rounded-lg px-4 text-sm font-black ${rush ? 'bg-fuchsia-600 text-white' : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}
+                >
+                  ⚡ Ultraspoed {rush ? 'AAN' : 'uit'}
+                </button>
+                {rush && (
+                  <>
+                    <label className="flex items-center gap-2 text-sm font-bold">
+                      Klaar om
+                      <input type="time" value={readyTime} onChange={(event) => setReadyTime(event.target.value)} className="rounded border-0 bg-white px-2 py-2 text-sm ring-1 ring-fuchsia-300" />
+                    </label>
+                    <span className="text-xs font-semibold text-fuchsia-900">
+                      {new Date().getHours() >= RUSH_CUTOFF_HOUR && !editOrder
+                        ? `Let op: na ${RUSH_CUTOFF_HOUR}:00 besteld, vandaag klaar is niet gegarandeerd. Overleg met de klant.`
+                        : 'Voor 12:00 besteld: vandaag klaar, soms binnen een uur (afhankelijk van de planning).'}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+            {(() => {
+              const hasOffset = lines.some((line) => /offset/i.test(line.description || ''));
+              if (!hasOffset) return null;
+              const due = parseDay(deliveryDate);
+              const earliest = addWorkdays(startOfDay(new Date()), OFFSET_WORKDAYS);
+              const tooSoon = due ? due < earliest : false;
+              return (
+                <p className={`rounded-lg border p-3 text-sm font-bold sm:col-span-2 ${tooSoon || !due ? 'border-red-300 bg-red-50 text-red-900' : 'border-indigo-200 bg-indigo-50 text-indigo-900'}`}>
+                  🖨 Offset duurt 3-5 werkdagen: direct na het opslaan controleren en inplannen.
+                  {!due ? ' Vul een leverdatum in.' : tooSoon ? ` Leverdatum ${shortDate(due)} is krap: veilig is vanaf ${shortDate(earliest)}. Overleg met de klant.` : ''}
+                </p>
+              );
+            })()}
             {deliveryMethod === 'Bezorgen' && (
               <label className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 sm:col-span-2">
                 <span className="text-sm font-bold">Afleveradres:</span>

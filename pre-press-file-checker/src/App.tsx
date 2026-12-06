@@ -48,6 +48,9 @@ import { FDLogo } from './components/FDLogo';
 import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
 import { CustomerFilesBox, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressMini, ProgressPanel, WhoBadge, WorkTaskBox } from './components/OrderExtras';
+import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
+import { customerStatusLabel, isOffsetOrder, statusLabel } from './utils/statuses';
+import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_RANK, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
 const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspace'));
 import { saveOrderToComputer } from './utils/saveOrderFolder';
 import { BRANCH_DETAILS } from './utils/branches';
@@ -226,14 +229,6 @@ export default function App() {
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
   const [clientBranch, setClientBranch] = useState('');
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
-  const NEXT_STATUS: Record<string, { to: string; label: string }> = {
-    Ingediend: { to: 'In Controle', label: 'Start controle' },
-    'Bestanden Ontvangen': { to: 'In Controle', label: 'Start controle' },
-    'In Controle': { to: 'Preflight Goedgekeurd', label: 'Bestand goedkeuren' },
-    'Actie Vereist': { to: 'In Controle', label: 'Opnieuw controleren' },
-    'Preflight Goedgekeurd': { to: 'In Druk', label: 'Naar de druk' },
-    'In Druk': { to: 'Klaar voor Afhalen', label: 'Klaar voor afhalen' },
-  };
   /** Opdracht afronden: gaat uit "Lopend" en naar de lijst "Afgerond". Los van "Werk gedaan". */
   const completeOrder = async (order: any) => {
     const warnings: string[] = [];
@@ -241,25 +236,11 @@ export default function App() {
     if (orderOwed(order) > 0) warnings.push(`- er staat nog € ${orderOwed(order).toFixed(2).replace('.', ',')} open`);
     const question = `Opdracht ${order.order_number || order.id} (${order.clientName || 'klant'}) afronden?\n\nDe opdracht verdwijnt uit de lopende lijst en komt bij "Afgerond".${warnings.length ? `\n\nLet op:\n${warnings.join('\n')}` : ''}`;
     if (!window.confirm(question)) return;
-    await putOrder(order.id, { status: 'Verzonden', note: 'Uw opdracht is afgerond. Bedankt!' });
+    await putOrder(order.id, { status: 'Verzonden' });
   };
   const reopenOrder = async (order: any) => {
     if (!window.confirm(`Opdracht ${order.order_number || order.id} weer openzetten? Hij komt terug in de lopende lijst.`)) return;
-    await putOrder(order.id, { status: 'Klaar voor Afhalen', note: 'Opdracht is heropend.' });
-  };
-  const urgencyBorder = (o: any) => {
-    const status = String(o.status || 'Ingediend');
-    if (status === 'Verzonden') return 'border-l-8 border-l-slate-200';
-    if (status === 'Actie Vereist') return 'border-l-8 border-l-rose-500';
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(o.delivery_date || ''));
-    if (match && status !== 'Klaar voor Afhalen') {
-      const due = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
-      const now = new Date();
-      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-      if (due < today) return 'border-l-8 border-l-rose-500';
-      if (due === today) return 'border-l-8 border-l-orange-400';
-    }
-    return 'border-l-8 border-l-emerald-300';
+    if (await putOrder(order.id, { status: 'Klaar voor Afhalen' })) await putOrder(order.id, { logNote: 'Opdracht heropend.' });
   };
   const putOrder = async (orderId: string, body: Record<string, unknown>) => {
     try {
@@ -295,7 +276,7 @@ export default function App() {
     await putOrder(order.id, { logNote: `Klant gebeld${note.trim() ? `: ${note.trim()}` : '.'}` });
   };
   const markReadyAndMail = async (order: any) => {
-    const ok = await putOrder(order.id, { status: 'Klaar voor Afhalen', note: 'Uw opdracht ligt klaar om af te halen.' });
+    const ok = await putOrder(order.id, { status: 'Klaar voor Afhalen' });
     if (!ok) return;
     if (!order.clientEmail) {
       window.alert('Status is gezet. Er is geen e-mailadres bij deze klant bekend.');
@@ -338,12 +319,38 @@ ${order.delivery_date ? `<p class="meta"><b>Leverdatum:</b> ${esc(order.delivery
 ${order.delivery_method ? `<p class="meta"><b>Levering:</b> ${esc(order.delivery_method)}</p>` : ''}
 ${order.assignedStaff ? `<p class="meta"><b>Medewerker:</b> ${esc(order.assignedStaff)}</p>` : ''}
 ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''}
-<div class="qr"><img src="${qr}" alt="QR"><div class="tag">${esc(order.status || 'Ingediend')}</div></div>
+<div class="qr"><img src="${qr}" alt="QR"><div class="tag">${esc(statusLabel(order.status, order))}</div></div>
 <script>window.onload=function(){setTimeout(function(){window.print()},200)}</script></body></html>`);
     win.document.close();
   };
-  type OrderView = 'lopend' | 'actie' | 'klaar' | 'onbetaald' | 'afgerond' | 'alle';
+  type OrderView = 'lopend' | 'actie' | 'klaar' | 'onbetaald' | 'afgerond' | 'alle' | 'nieuw' | 'spoed' | 'offset' | 'vandaag' | 'telaat' | 'wachtklant';
   const [orderView, setOrderView] = useState<OrderView>('lopend');
+  const [nameFilter, setNameFilter] = useState('');
+  const [dateField, setDateField] = useState<DateField>('levering');
+  const [datePreset, setDatePreset] = useState<DatePreset>('alle');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  /** Welk paneel staat open onder een opdracht: bericht aan klant of interne notitie. */
+  const [messageOpen, setMessageOpen] = useState<{ id: string; mode: 'klant' | 'intern' } | null>(null);
+  /** Opdrachten die op dit apparaat al eens geopend zijn (voor het "NIEUW"-label). */
+  const [seenOrders, setSeenOrders] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('fd_seen_orders') || '[]')); } catch { return new Set(); }
+  });
+  const markSeen = (id: string) => setSeenOrders((previous) => {
+    if (previous.has(id)) return previous;
+    const next = new Set(previous);
+    next.add(id);
+    try { localStorage.setItem('fd_seen_orders', JSON.stringify(Array.from(next).slice(-2000))); } catch { /* geen opslag */ }
+    return next;
+  });
+  const isNewOrder = (o: any) => ['Ingediend', 'Bestanden Ontvangen'].includes(String(o.status || 'Ingediend'));
+  const mailCustomer = (order: any, text: string) => {
+    const branchName = BRANCH_DETAILS[order.branch || 'Amsterdam'] ? (order.branch || 'Amsterdam') : 'Amsterdam';
+    const info = BRANCH_DETAILS[branchName];
+    const body = [`Beste ${order.contact_person || order.clientName || 'klant'},`, '', text, '', 'Met vriendelijke groet,', `FD Printing Center ${branchName}`, `Tel: ${info.phone}`, info.email].join('\n');
+    void putOrder(order.id, { logNote: 'Klant per e-mail ingelicht (bericht gemaild).' });
+    window.location.href = `mailto:${encodeURIComponent(String(order.clientEmail))}?subject=${encodeURIComponent(`Uw opdracht ${order.order_number || order.id}`)}&body=${encodeURIComponent(body)}`;
+  };
   const orderStatusOf = (o: any) => String(o.status || 'Ingediend');
   const orderOwed = (o: any) => (o.payment_status && o.payment_status !== 'Volledig betaald' ? Math.max(0, Number(o.remaining ?? o.grand_total ?? 0)) : 0);
   const matchesOrderView = (o: any, view: OrderView) => {
@@ -353,12 +360,18 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
     if (view === 'lopend') return status !== 'Verzonden';
     if (view === 'actie') return status !== 'Verzonden' && (status === 'Actie Vereist' || status === 'Ingediend' || status === 'Bestanden Ontvangen' || !o.assignedStaff);
     if (view === 'klaar') return status === 'Klaar voor Afhalen';
-    return orderOwed(o) > 0;
+    if (view === 'onbetaald') return orderOwed(o) > 0;
+    if (status === 'Verzonden') return false;
+    const level = urgencyOf(o).level;
+    if (view === 'nieuw') return isNewOrder(o);
+    if (view === 'spoed') return Boolean(o.rush);
+    if (view === 'offset') return level === 'offset';
+    if (view === 'vandaag') return level === 'today' || level === 'rush';
+    if (view === 'telaat') return level === 'late';
+    if (view === 'wachtklant') return status === 'Actie Vereist';
+    return false;
   };
-  const orderUrgency = (o: any) => {
-    const rank: Record<string, number> = { 'Actie Vereist': 0, Ingediend: 1, 'Bestanden Ontvangen': 1, 'In Controle': 2, 'Preflight Goedgekeurd': 3, 'In Druk': 4, 'Klaar voor Afhalen': 5, Verzonden: 9 };
-    return rank[orderStatusOf(o)] ?? 6;
-  };
+  const orderUrgency = (o: any) => URGENCY_RANK[urgencyOf(o).level];
   const [sessionPerms, setSessionPerms] = useState<string[]>([]);
   const [sessionStaffName, setSessionStaffName] = useState('');
   const [loginStaffId, setLoginStaffId] = useState('');
@@ -1858,10 +1871,10 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
 
     // Stepper logic
     const steps = [
-      { id: 1, label: 'Ingediend', desc: 'Preflight ingediend', activeStatuses: ['ingediend'] },
-      { id: 2, label: 'Preflight', desc: 'Pre-press bestandcontrole', activeStatuses: ['bestanden controleren', 'in controle', 'bestanden gewijzigd'] },
-      { id: 3, label: 'Goedgekeurd', desc: 'Drukpers-vrijgave verleend', activeStatuses: ['goedgekeurd', 'preflight goedgekeurd', 'klaar voor druk'] },
-      { id: 4, label: 'In Productie', desc: 'SRA3 druk- & snijfase', activeStatuses: ['in druk', 'drukken', 'printen'] },
+      { id: 1, label: 'Ontvangen', desc: 'Opdracht ontvangen', activeStatuses: ['ingediend', 'bestanden ontvangen'] },
+      { id: 2, label: 'Controle', desc: 'Wij controleren uw bestanden', activeStatuses: ['bestanden controleren', 'in controle', 'bestanden gewijzigd', 'actie vereist'] },
+      { id: 3, label: 'Goedgekeurd', desc: 'Klaar voor productie', activeStatuses: ['goedgekeurd', 'preflight goedgekeurd', 'klaar voor druk'] },
+      { id: 4, label: 'In productie', desc: 'Drukken en afwerken', activeStatuses: ['offset ingepland', 'in druk', 'afwerking', 'drukken', 'printen'] },
       { id: 5, label: 'Gereed', desc: 'Klaar voor afhalen / bezorgd', activeStatuses: ['klaar voor afhalen', 'klaar', 'verzonden', 'afgehaald'] }
     ];
 
@@ -2070,7 +2083,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                   <span className="text-[10px] uppercase font-mono font-black text-slate-400 block mb-1">HUIDIGE STATUS</span>
                   <span className={`px-4 py-1.5 rounded-full text-xs font-black border uppercase tracking-wider ${badgeColorClass}`}>
                     {isActionRequired ? "⚠️ " : ""}
-                    {o.status || 'Ingediend'}
+                    {customerStatusLabel(o.status)}
                   </span>
                 </div>
               </div>
@@ -2209,7 +2222,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                     <div className="bg-white border border-rose-200/60 p-4 rounded-xl text-xs space-y-1 shadow-4xs">
                       <span className="text-[10px] uppercase font-bold text-rose-600 block">Opmerking operator:</span>
                       <p className="text-slate-800 font-bold italic">
-                        "{o.history?.[o.history.length - 1]?.note || "Het bestand heeft onvoldoende DPI of verkeerde verhoudingen."}"
+                        "{[...(o.history || [])].reverse().find((h: any) => h.message)?.note || o.history?.[o.history.length - 1]?.note || "Het bestand heeft onvoldoende DPI of verkeerde verhoudingen."}"
                       </p>
                     </div>
                   )}
@@ -2346,9 +2359,9 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                       <div className="flex items-center gap-2 flex-wrap text-slate-400 font-mono text-[10px]">
                         <span className="font-extrabold text-slate-650">{formattedLogDate}</span>
                         <span>&bull;</span>
-                        <span className="uppercase font-semibold tracking-wider">{h.status}</span>
+                        <span className="uppercase font-semibold tracking-wider">{h.message ? 'Bericht van FD Printing' : customerStatusLabel(h.status)}</span>
                       </div>
-                      <p className="text-slate-700 font-medium leading-relaxed bg-slate-50/70 p-2.5 rounded-xl border border-slate-100">{h.note}</p>
+                      <p className={`font-medium leading-relaxed p-2.5 rounded-xl border ${h.message ? 'text-sky-950 bg-sky-50 border-sky-200 font-semibold' : 'text-slate-700 bg-slate-50/70 border-slate-100'}`}>{h.message ? '💬 ' : ''}{h.note}</p>
                     </div>
                   );
                 })}
@@ -3786,12 +3799,94 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                   </div>
                 </div>
 
-                {/* Snelfilters: wat loopt er en wat moet er gebeuren */}
+                {/* Naam- en datumfilter */}
+                <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 font-sans shadow-3xs">
+                  <label className="min-w-[12rem] flex-1 text-xs font-extrabold text-slate-600">
+                    Klantnaam
+                    <input
+                      type="text"
+                      list="fd-klantnamen"
+                      value={nameFilter}
+                      onChange={(e) => setNameFilter(e.target.value)}
+                      placeholder="Typ een naam…"
+                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-slate-400"
+                    />
+                    <datalist id="fd-klantnamen">
+                      {Array.from(new Set<string>(orders.map((o) => String(o.clientName || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'nl')).slice(0, 300).map((name) => <option key={name} value={name} />)}
+                    </datalist>
+                  </label>
+                  <label className="text-xs font-extrabold text-slate-600">
+                    Datum van
+                    <select value={dateField} onChange={(e) => { setDateField(e.target.value as DateField); if (e.target.value === 'besteld' && datePreset === 'telaat') setDatePreset('alle'); }} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800">
+                      <option value="levering">Leverdatum</option>
+                      <option value="besteld">Besteldatum</option>
+                    </select>
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {([
+                      ['alle', 'Alle data'],
+                      ['vandaag', 'Vandaag'],
+                      ['morgen', 'Morgen'],
+                      ['week', 'Deze week'],
+                      ...(dateField === 'levering' ? [['telaat', 'Te laat']] : []),
+                      ['periode', 'Periode…'],
+                    ] as Array<[DatePreset, string]>).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setDatePreset(key)}
+                        className={`min-h-[44px] rounded-xl border px-3 text-sm font-extrabold active:scale-[0.98] ${datePreset === key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {datePreset === 'periode' && (
+                    <div className="flex items-end gap-2">
+                      <label className="text-xs font-extrabold text-slate-600">Van<input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 px-2 text-sm" /></label>
+                      <label className="text-xs font-extrabold text-slate-600">Tot en met<input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 px-2 text-sm" /></label>
+                    </div>
+                  )}
+                  {(nameFilter || datePreset !== 'alle') && (
+                    <button type="button" onClick={() => { setNameFilter(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); }} className="min-h-[44px] rounded-xl px-3 text-sm font-bold text-slate-500 underline hover:text-slate-900">
+                      Filters wissen
+                    </button>
+                  )}
+                </div>
+
+                {/* Tegels: wat moet er nu gebeuren */}
+                <div className="grid grid-cols-2 gap-2 select-none font-sans sm:grid-cols-4 xl:grid-cols-7">
+                  {([
+                    ['nieuw', '🆕', 'Nieuw binnen', 'border-sky-300 bg-sky-50 text-sky-950'],
+                    ['spoed', '⚡', 'Ultraspoed', 'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-950'],
+                    ['offset', '🖨', 'Offset inplannen', 'border-red-300 bg-red-50 text-red-950'],
+                    ['vandaag', '⏰', 'Vandaag klaar', 'border-orange-300 bg-orange-50 text-orange-950'],
+                    ['telaat', '🔴', 'Te laat', 'border-red-300 bg-red-50 text-red-950'],
+                    ['wachtklant', '⏸', 'Wacht op klant', 'border-rose-300 bg-rose-50 text-rose-950'],
+                    ['klaar', '📦', 'Ligt klaar', 'border-sky-300 bg-sky-50 text-sky-950'],
+                  ] as Array<[OrderView, string, string, string]>).map(([key, icon, label, tone]) => {
+                    const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, key)).length;
+                    const active = orderView === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setOrderView(active ? 'lopend' : key)}
+                        aria-pressed={active}
+                        className={`flex min-h-[76px] flex-col items-start justify-between rounded-2xl border-2 p-3 text-left transition-all active:scale-[0.98] ${active ? 'border-slate-900 bg-slate-900 text-white shadow-md' : count > 0 ? tone : 'border-slate-200 bg-white text-slate-400'}`}
+                      >
+                        <span className="text-sm font-extrabold">{icon} {label}</span>
+                        <span className="font-mono text-3xl font-black leading-none">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Lijsten */}
                 <div className="flex flex-wrap gap-2 select-none font-sans">
                   {([
                     ['lopend', 'Lopend'],
                     ['actie', 'Actie nodig'],
-                    ['klaar', 'Klaar voor afhalen'],
                     ['onbetaald', 'Onbetaald'],
                     ['afgerond', 'Afgerond'],
                     ['alle', 'Alles'],
@@ -3840,8 +3935,11 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                           (o.selectedProductCategory?.toLowerCase() === adminCategoryFilter.toLowerCase());
 
                         const matchesBranch = branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter;
+                        const nq = nameFilter.trim().toLowerCase();
+                        const matchesName = !nq || String(o.clientName || '').toLowerCase().includes(nq) || String(o.contact_person || '').toLowerCase().includes(nq);
+                        const matchesDate = matchesDateFilter(o, dateField, datePreset, dateFrom, dateTo);
 
-                        return matchesSearch && matchesCategory && matchesBranch && (sq ? true : matchesOrderView(o, orderView));
+                        return matchesSearch && matchesCategory && matchesBranch && matchesName && matchesDate && (sq || nq ? true : matchesOrderView(o, orderView));
                       })
                       .sort((a, b) => orderUrgency(a) - orderUrgency(b) || String(a.delivery_date || '9999').localeCompare(String(b.delivery_date || '9999')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
                       .map((order) => {
@@ -3879,23 +3977,30 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                           }
                         }
                         const isOrderExpanded = expandedOrderIds.has(order.id);
+                        const urgency = urgencyOf(order);
+                        const urgencyStyle = URGENCY_STYLE[urgency.level];
+                        const showNewBadge = isNewOrder(order) && !seenOrders.has(order.id);
+                        const orderIsDone = (order.status || 'Ingediend') === 'Verzonden';
 
                         return (
                           <div
                             key={order.id}
-                            className={`bg-white border border-slate-200 ${urgencyBorder(order)} rounded-2xl shadow-sm overflow-hidden hover:border-rose-200 hover:shadow-md transition-all`}
+                            className={`border border-slate-200 ${urgencyStyle.card} rounded-2xl shadow-sm overflow-hidden hover:shadow-md transition-all`}
                           >
                             {/* Order Header banner */}
                             <div
                               role="button"
                               tabIndex={0}
                               aria-expanded={isOrderExpanded}
-                              onClick={() => setExpandedOrderIds((previous) => {
-                                const next = new Set(previous);
-                                if (next.has(order.id)) next.delete(order.id);
-                                else next.add(order.id);
-                                return next;
-                              })}
+                              onClick={() => {
+                                markSeen(order.id);
+                                setExpandedOrderIds((previous) => {
+                                  const next = new Set(previous);
+                                  if (next.has(order.id)) next.delete(order.id);
+                                  else next.add(order.id);
+                                  return next;
+                                });
+                              }}
                               onKeyDown={(event) => {
                                 if (event.target !== event.currentTarget) return;
                                 if (event.key === 'Enter' || event.key === ' ') {
@@ -3908,7 +4013,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                   });
                                 }
                               }}
-                              className="bg-white border-b border-slate-100 px-4 py-3 flex items-center justify-between flex-wrap gap-3 cursor-pointer hover:bg-slate-50/60 select-none"
+                              className="border-b border-slate-100 px-4 py-3 flex items-center justify-between flex-wrap gap-3 cursor-pointer hover:bg-white/60 select-none"
                             >
                               <div className="flex min-w-0 items-center gap-3">
                                 <span className="shrink-0 font-black text-xs tracking-wide text-white font-mono bg-brand-red px-2.5 py-1 rounded-md">
@@ -3920,6 +4025,13 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                   {Array.isArray(order.sharedWith) && order.sharedWith.length > 0 ? ` → ${order.sharedWith.join(', ')}` : ''}
                                 </span>
                                 <div className="min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className={`rounded-lg px-2.5 py-1 text-sm font-black ${urgencyStyle.pill}`}>{urgency.label}</span>
+                                    {urgency.detail && <span className="text-xs font-bold text-slate-600">{urgency.detail}</span>}
+                                    {showNewBadge && <span className="rounded-lg bg-sky-600 px-2 py-1 text-xs font-black text-white">● NIEUW</span>}
+                                    {order.rush && urgency.level !== 'rush' && urgency.level !== 'late' && !orderIsDone && <span className="rounded-lg bg-fuchsia-600 px-2 py-1 text-xs font-black text-white">⚡ ULTRASPOED</span>}
+                                    {isOffsetOrder(order) && <span className="rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-1 text-xs font-black text-indigo-900">OFFSET</span>}
+                                  </div>
                                   <h4 className="truncate text-xl font-black leading-tight text-slate-950 sm:text-2xl">{order.clientName || 'Klant onbekend'}</h4>
                                   <p className="text-base font-bold leading-snug text-slate-800">
                                     {order.order_type === 'opdrachtbon' && ticketLines.length
@@ -3963,23 +4075,26 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               </div>
                             </div>
 
+                            {/* Grote statusbalk: wat het is, waar het staat, wat er nog moet */}
+                            <OrderStatusBar order={order} canEdit={can('status_wijzigen')} act={(body) => { markSeen(order.id); return putOrder(order.id, body); }} onComplete={() => completeOrder(order)} onAskCustomer={() => setMessageOpen({ id: order.id, mode: 'klant' })} />
+
                             {/* Wat moet er gebeuren + knop Gedaan (los van Opdracht afgerond) */}
                             <WorkTaskBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen') && (order.status || 'Ingediend') !== 'Verzonden'} act={(body) => putOrder(order.id, body)} />
 
                             {/* Snelle acties: groot en met één tik */}
                             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3 font-sans">
                               <WhoBadge order={order} me={sessionRole === 'branch' ? currentPerson : ''} canAssign={can('status_wijzigen')} onAssign={(name) => handleAssignStaff(order.id, name)} staff={staffList.filter((m) => !m.branch || m.branch === (order.branch || 'Amsterdam')).map((m) => String(m.name))} />
-                              <span className="mr-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-extrabold text-slate-800">{order.status || 'Ingediend'}</span>
-                              {NEXT_STATUS[order.status || 'Ingediend'] && can('status_wijzigen') && (
-                                <button
-                                  type="button"
-                                  onClick={() => putOrder(order.id, { status: NEXT_STATUS[order.status || 'Ingediend'].to })}
-                                  className="min-h-[48px] rounded-xl bg-slate-900 px-5 text-sm font-extrabold text-white hover:bg-slate-700 active:scale-[0.98]"
-                                >
-                                  {NEXT_STATUS[order.status || 'Ingediend'].label} →
-                                </button>
+                              {can('status_wijzigen') && (
+                                <>
+                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'klant' ? null : { id: order.id, mode: 'klant' })} className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'klant' ? 'border-sky-700 bg-sky-700 text-white' : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'}`}>
+                                    💬 Bericht aan klant
+                                  </button>
+                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'intern' ? null : { id: order.id, mode: 'intern' })} className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'intern' ? 'border-amber-600 bg-amber-600 text-white' : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}>
+                                    🔒 Interne notitie
+                                  </button>
+                                </>
                               )}
-                              {['In Druk', 'Preflight Goedgekeurd'].includes(order.status || 'Ingediend') && can('status_wijzigen') && (
+                              {['In Druk', 'Afwerking', 'Offset Ingepland', 'Preflight Goedgekeurd'].includes(order.status || 'Ingediend') && can('status_wijzigen') && (
                                 <button
                                   type="button"
                                   onClick={() => markReadyAndMail(order)}
@@ -4006,6 +4121,17 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                 </button>
                               ))}
                             </div>
+
+                            {messageOpen?.id === order.id && (
+                              <MessagePanel
+                                key={messageOpen.mode}
+                                order={order}
+                                mode={messageOpen.mode}
+                                act={(body) => putOrder(order.id, body)}
+                                onClose={() => setMessageOpen(null)}
+                                onMail={(text) => mailCustomer(order, text)}
+                              />
+                            )}
 
                             {isOrderExpanded && (
                               <div id={`order-details-${order.id}`}>
@@ -4276,8 +4402,8 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                             <li key={index} className="text-[10px] leading-snug text-slate-700">
                                               <span className="font-mono text-slate-400">{new Date(entry.date).toLocaleString('nl-NL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
                                               {entry.by ? <strong> · {entry.by}</strong> : null}
-                                              {' — '}{entry.note || entry.status}
-                                              {entry.internal ? <em className="text-slate-400"> (intern)</em> : null}
+                                              {' — '}{entry.from ? <strong>{statusLabel(entry.status, order)}: </strong> : null}{entry.note || statusLabel(entry.status, order)}
+                                              {entry.internal ? <em className="text-amber-700"> (intern)</em> : entry.message ? <em className="text-sky-700"> (bericht aan klant)</em> : null}
                                             </li>
                                           ))}
                                         </ul>
@@ -4587,118 +4713,36 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                 </div>
                               </div>
 
-                              {/* Status controls */}
-                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 font-sans">
-                                <div className="space-y-0.5 min-w-[120px] text-left">
-                                  <span className="text-[9px] uppercase font-bold text-slate-400 block font-mono">Nieuwe Status</span>
-                                  <select
-                                    value={adminStatusInputs[order.id]?.status || order.status || 'Ingediend'}
-                                    disabled={!can('status_wijzigen')}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setAdminStatusInputs(prev => ({
-                                        ...prev,
-                                        [order.id]: {
-                                          ...(prev[order.id] || { note: '' }),
-                                          status: val
-                                        }
-                                      }));
-                                    }}
-                                    className="w-full bg-white border border-slate-205 text-xs font-bold text-slate-800 px-2.5 py-1.5 rounded-lg focus:outline-hidden focus:border-blue-500 font-sans"
+                              {/* Productie-instellingen (status, klantbericht en interne notitie staan bovenaan de opdracht) */}
+                              {can('status_wijzigen') && !orderIsDone && (
+                                <div className="flex flex-wrap items-center gap-2 font-sans">
+                                  <button
+                                    type="button"
+                                    onClick={() => putOrder(order.id, { offset: !isOffsetOrder(order) })}
+                                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-extrabold ${isOffsetOrder(order) ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
                                   >
-                                    <option value="Ingediend">Ingediend</option>
-                                    <option value="Bestanden Ontvangen">Bestanden Ontvangen</option>
-                                    <option value="In Controle">In Controle</option>
-                                    <option value="Preflight Goedgekeurd">Preflight Goedgekeurd</option>
-                                    <option value="Actie Vereist">Actie Vereist (Rejectie)</option>
-                                    <option value="In Druk">In Druk</option>
-                                    <option value="Klaar voor Afhalen">Klaar voor Afhalen</option>
-                                    <option value="Verzonden">Verzonden / Bezorgd</option>
-                                  </select>
-                                </div>
-
-                                <div className="space-y-0.5 flex-1 min-w-[200px] text-left">
-                                  <span className="text-[9px] uppercase font-bold text-slate-400 block font-mono">Notitie voor de klant</span>
-                                  <input
-                                    type="text"
-                                    placeholder={
-                                      (adminStatusInputs[order.id]?.status || order.status) === 'Actie Vereist'
-                                        ? 'Bijv. Bestand heeft te lage resolutie (DPI)'
-                                        : 'Bijv. Uw order is gecontroleerd en goedgekeurd.'
-                                    }
-                                    value={adminStatusInputs[order.id]?.note ?? ''}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setAdminStatusInputs(prev => ({
-                                        ...prev,
-                                        [order.id]: {
-                                          ...(prev[order.id] || { status: order.status || 'Ingediend' }),
-                                          note: val
-                                        }
-                                      }));
-                                    }}
-                                    className="w-full bg-white border border-slate-205 text-xs font-medium text-slate-800 px-3 py-1.5 rounded-lg focus:outline-hidden focus:border-blue-500"
-                                  />
-                                </div>
-
-                                <button
-                                  type="button"
-                                  disabled={isUpdatingStatus[order.id]}
-                                  onClick={async () => {
-                                    const inp = adminStatusInputs[order.id] || { status: order.status || 'Ingediend', note: '' };
-                                    if (inp.status === (order.status || 'Ingediend') && !(inp.note || '').trim()) {
-                                      alert('Kies een nieuwe status of typ een notitie voor de klant.');
-                                      return;
-                                    }
-
-                                    setIsUpdatingStatus(prev => ({ ...prev, [order.id]: true }));
-                                    try {
-                                      const res = await fetch(`/api/orders/${order.id}`, {
-                                        method: 'PUT',
-                                        headers: {
-                                          'Content-Type': 'application/json'
-                                        },
-                                        credentials: 'include',
-                                        body: JSON.stringify({
-                                          status: inp.status,
-                                          note: (inp.note || '').trim() || undefined,
-                                          actingAs: sessionRole === 'branch' && currentPerson ? currentPerson : undefined
-                                        })
-                                      });
-
-                                      if (res.ok) {
-                                        // Update local state orders list
-                                        const result = await res.json();
-                                        setOrders(prev => prev.map(item => item.id === order.id ? result.order : item));
-                                        
-                                        // Clear input note
-                                        setAdminStatusInputs(prev => ({
-                                          ...prev,
-                                          [order.id]: {
-                                            ...prev[order.id],
-                                            note: ''
-                                          }
-                                        }));
-                                      } else {
-                                        const failure = await res.json().catch(() => ({}));
-                                        alert(failure.error || 'Fout bij het bijwerken van de status.');
-                                      }
-                                    } catch (err) {
-                                      console.error(err);
-                                      alert('Fout bij verbinding met de preflight database.');
-                                    } finally {
-                                      setIsUpdatingStatus(prev => ({ ...prev, [order.id]: false }));
-                                    }
-                                  }}
-                                  className="self-end py-1.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-extrabold text-xs rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0 h-[33px] focus:outline-hidden"
-                                >
-                                  {isUpdatingStatus[order.id] ? (
-                                    <RefreshCw className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <span>Bijwerken</span>
+                                    🖨 Offset: {isOffsetOrder(order) ? 'ja' : 'nee'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => putOrder(order.id, { rush: !order.rush })}
+                                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-extrabold ${order.rush ? 'border-fuchsia-600 bg-fuchsia-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                                  >
+                                    ⚡ Ultraspoed: {order.rush ? 'aan' : 'uit'}
+                                  </button>
+                                  {order.rush && (
+                                    <label className="flex items-center gap-1 text-xs font-bold text-slate-600">
+                                      Klaar om
+                                      <input
+                                        type="time"
+                                        defaultValue={order.ready_time || ''}
+                                        onBlur={(e) => { if (e.target.value !== (order.ready_time || '')) void putOrder(order.id, { readyTime: e.target.value }); }}
+                                        className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm"
+                                      />
+                                    </label>
                                   )}
-                                </button>
-                              </div>
+                                </div>
+                              )}
                             </div>
                               </div>
                             )}

@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { helpRequestsOf } from '../utils/orderProgress';
+import { statusLabel } from '../utils/statuses';
+import { orderUrgency } from '../utils/deadlines';
 
 type AnyOrder = Record<string, any>;
 
@@ -16,13 +18,15 @@ interface BackofficeOverviewProps {
 }
 
 const DONE_STATUS = 'Verzonden';
-const STATUS_FLOW = ['Ingediend', 'In Controle', 'Preflight Goedgekeurd', 'Actie Vereist', 'In Druk', 'Klaar voor Afhalen', DONE_STATUS];
+const STATUS_FLOW = ['Ingediend', 'In Controle', 'Preflight Goedgekeurd', 'Actie Vereist', 'Offset Ingepland', 'In Druk', 'Afwerking', 'Klaar voor Afhalen', DONE_STATUS];
 const STATUS_COLOR: Record<string, string> = {
   Ingediend: 'bg-slate-400',
   'In Controle': 'bg-amber-400',
   'Preflight Goedgekeurd': 'bg-sky-500',
   'Actie Vereist': 'bg-rose-500',
+  'Offset Ingepland': 'bg-violet-500',
   'In Druk': 'bg-indigo-500',
+  Afwerking: 'bg-teal-500',
   'Klaar voor Afhalen': 'bg-emerald-500',
   [DONE_STATUS]: 'bg-slate-300',
 };
@@ -86,7 +90,15 @@ export default function BackofficeOverview({ orders, branches, isAdmin, onOpenOr
         tone: orderStatus(order) === DONE_STATUS ? 'red' : 'amber',
       }));
 
-    const deadlines: Row[] = open
+    // Ultraspoed en offset die nog ingepland moet worden staan altijd bovenaan.
+    const productionUrgent: Row[] = open
+      .map((order) => ({ order, urgency: orderUrgency(order) }))
+      .filter(({ urgency }) => urgency.level === 'rush' || urgency.level === 'offset')
+      .map(({ order, urgency }) => ({ order, reason: urgency.detail ? `${urgency.label} · ${urgency.detail}` : urgency.label, tone: 'red' as Row['tone'] }));
+    const urgentIds = new Set(productionUrgent.map((row) => row.order.id));
+
+    const deadlines: Row[] = [...productionUrgent, ...open
+      .filter((order) => !urgentIds.has(order.id))
       .filter((order) => /^\d{4}-\d{2}-\d{2}$/.test(String(order.delivery_date || '')))
       .map((order) => {
         const [y, m, d] = String(order.delivery_date).split('-').map(Number);
@@ -99,7 +111,7 @@ export default function BackofficeOverview({ orders, branches, isAdmin, onOpenOr
         order,
         reason: diff < 0 ? `${Math.abs(diff)} dag${Math.abs(diff) === 1 ? '' : 'en'} te laat` : diff === 0 ? 'Vandaag klaar' : diff === 1 ? 'Morgen klaar' : 'Over 2 dagen klaar',
         tone: (diff < 0 ? 'red' : diff === 0 ? 'amber' : 'slate') as Row['tone'],
-      }));
+      }))];
 
     const toDo: Row[] = open
       .filter((order) => ['Ingediend', 'In Controle', 'Preflight Goedgekeurd'].includes(orderStatus(order)))
@@ -109,7 +121,7 @@ export default function BackofficeOverview({ orders, branches, isAdmin, onOpenOr
         tone: 'slate' as const,
       }));
 
-    const byStatus = STATUS_FLOW.map((status) => ({ status, count: scoped.filter((order) => orderStatus(order) === status).length }));
+    const byStatus = STATUS_FLOW.map((status) => ({ status, count: scoped.filter((order) => orderStatus(order) === status || (status === 'Ingediend' && orderStatus(order) === 'Bestanden Ontvangen')).length }));
     const newToday = scoped.filter((order) => order.createdAt && startOfDay(new Date(order.createdAt)) === today).length;
     const owedTotal = unpaid.reduce((sum, row) => sum + owed(row.order), 0);
     const unassigned = open.filter((order) => !order.assignedStaff).length;
@@ -308,7 +320,7 @@ export default function BackofficeOverview({ orders, branches, isAdmin, onOpenOr
         <div className="space-y-1.5">
           {data.byStatus.map((entry) => (
             <div key={entry.status} className="flex items-center gap-2 text-[11px]">
-              <span className="w-36 shrink-0 font-semibold text-slate-600">{entry.status}</span>
+              <span className="w-36 shrink-0 font-semibold text-slate-600">{statusLabel(entry.status)}</span>
               <div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-100">
                 <div className={`h-full rounded-full ${STATUS_COLOR[entry.status] || 'bg-slate-400'}`} style={{ width: `${(entry.count / maxStatus) * 100}%` }} />
               </div>
