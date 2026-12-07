@@ -49,6 +49,23 @@ De opdrachtbon zoekt tijdens het typen in de productendatabase van FDPBRAIN (Not
 
 De sticker- en bannercalculator (`src/utils/pricing.ts`) gebruikt dezelfde tarieven als de "Printcalculatoren" in FDPBRAIN → Calculators. Wijzigen de tarieven daar, pas ze dan ook in dat bestand aan.
 
+## Ordermeldingen (Telegram)
+
+Bij elke nieuwe order (klantenportaal, T-shirt of opdrachtbon) en bij elke statuswijziging stuurt de server een bericht naar een n8n-webhook, die het via FDPcenterBot naar Telegram doorstuurt.
+
+- Code: `orderNotifications.ts` (zit om de opslag heen, dus elke plek die een order maakt of een status wijzigt wordt gemeld).
+- `ORDER_WEBHOOK_URL`: adres van de n8n-webhook (workflow "FDP Werkplaats ordermeldingen"). Leeg = meldingen uit.
+- `ORDER_WEBHOOK_SECRET`: sleutel die n8n controleert (header `x-fdp-key`).
+- Een mislukte melding houdt de order nooit tegen; de fout komt alleen in de log.
+
+## Bezoekersanalyse (klantenportaal + werkplaats)
+
+Anoniem: welke pagina's, waarop geklikt, bestand gekozen (alleen soort), besteld of mislukt, statussen gezet, fouten, tijd op de pagina. Geen cookies, ingetypte tekst, bestandsnamen of trackingcodes.
+
+- Browser: `src/utils/analytics.ts` (wordt in `src/main.tsx` gestart). Server: `portalAnalytics.ts` (`POST /api/track`, `GET /api/analytics/summary?uren=24`).
+- Opslag: tabel `portal_events` in de analyse-database (Neon, dezelfde als webshop en kiosk) via `ANALYTICS_DATABASE_URL`. Leeg = analyse uit.
+- `ANALYTICS_API_KEY` (min. 24 tekens): sleutel voor de samenvatting (header `x-analytics-key`). n8n ("FDP Portaal en werkplaats analyse") stuurt elke avond een analyse naar Telegram.
+
 ## Secure Deployment
 
 Configure these environment variables in the hosting service. Never commit the admin password or put it in frontend code.
