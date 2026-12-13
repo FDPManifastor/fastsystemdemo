@@ -227,6 +227,47 @@ export function ProgressChecklist({ order }: { order: AnyOrder }) {
   );
 }
 
+/** Bestand bij één productregel zetten vanuit de werkplaats (zelfde route als de QR-upload van de klant). */
+export function LineUploadButton({ uploadToken, hasFile, onChanged }: { uploadToken: string; hasFile: boolean; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const upload = async (file: File | null) => {
+    if (!file) return;
+    setError('');
+    const fileType = getUploadFileType(file);
+    if (!fileType) { setError('Kies een PDF-, PNG- of JPG-bestand.'); return; }
+    if (file.size > MAX_UPLOAD_BYTES) { setError(`Het bestand is groter dan ${MAX_UPLOAD_LABEL}.`); return; }
+    setBusy(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const response = await fetch(`/api/public/orders/${encodeURIComponent(uploadToken)}/product-files`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: { fileName: file.name, fileType, dataUrl } }),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        setError(body.error || 'Uploaden is mislukt. Probeer het opnieuw.');
+      } else {
+        onChanged();
+      }
+    } catch {
+      setError('De server is niet bereikbaar. Probeer het opnieuw.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <label className={`inline-flex min-h-[32px] cursor-pointer items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-400 ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+        {busy ? 'Bezig met uploaden…' : hasFile ? 'Nog een bestand' : 'Bestand uploaden'}
+        <input type="file" accept="application/pdf,image/png,image/jpeg" disabled={busy} onChange={(event) => { const file = event.target.files?.[0] || null; event.target.value = ''; void upload(file); }} className="sr-only" />
+      </label>
+      {error && <span role="alert" className="max-w-[14rem] text-right text-[11px] font-semibold text-rose-700">{error}</span>}
+    </span>
+  );
+}
+
 /** Regel met label links en waarde rechts, voor de gegevenskolom. */
 export function InfoRow({ label, children }: { label: string; children: ReactNode }) {
   return (

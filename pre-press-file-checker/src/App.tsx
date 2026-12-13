@@ -47,7 +47,7 @@ import LiveFilePreview from './components/LiveFilePreview';
 import { FDLogo } from './components/FDLogo';
 import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
-import { ActionMenu, CustomerFilesBox, InfoRow, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
+import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
 import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
 import { currentStepIndex, customerStatusLabel, isOffsetOrder, statusLabel, statusSteps } from './utils/statuses';
 import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
@@ -4141,6 +4141,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                 {lineTotal.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}
                                                 <span className="block text-[11px] font-normal text-slate-500">incl. btw</span>
                                               </span>
+                                              {line.uploadToken && can('bestanden') && <LineUploadButton uploadToken={line.uploadToken} hasFile={Boolean(first)} onChanged={fetchAdminOrders} />}
                                               {uploadUrl && (
                                                 <button type="button" onClick={() => setUploadQrKey(uploadQrKey === qrKey ? null : qrKey)} aria-expanded={uploadQrKey === qrKey} className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
                                                   {uploadQrKey === qrKey ? 'QR verbergen' : 'QR voor klant'}
