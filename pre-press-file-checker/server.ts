@@ -9,6 +9,7 @@ import { setupPortalAnalytics } from "./portalAnalytics";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
 import { KNOWN_STATUSES, customerStatusText } from "./src/utils/statuses";
+import { FINISH_CHECKLIST, FINISH_STATUSES, REPRINT_CAUSES } from "./src/utils/production";
 import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
 
 const PORT = Number(process.env.PORT || 3000);
@@ -1242,7 +1243,7 @@ async function startServer() {
 
   app.put("/api/orders/:id", requireStaffSession, asyncRoute(async (req, res) => {
     const info = res.locals.session as SessionInfo;
-    const { status, note, assignedStaff, payment, sharedWith, moveToBranch, edit, logNote, extraInfo, helpRequest, actingAs, prepressCheck, workTask, workDone, customerMessage, rush, readyTime, offset, production } = req.body || {};
+    const { status, note, assignedStaff, payment, sharedWith, moveToBranch, edit, logNote, extraInfo, helpRequest, actingAs, prepressCheck, workTask, workDone, customerMessage, rush, readyTime, offset, production, checklist, reprint, reprintRemove } = req.body || {};
     const actor = await resolveActor(info, actingAs);
     const current = await storage.getOrder(req.params.id);
     if (!current || !canSeeOrder(current, info)) return res.status(404).json({ error: "Order not found." });
@@ -1331,6 +1332,27 @@ async function startServer() {
     }
     if (status !== undefined && (typeof status !== "string" || !KNOWN_STATUSES.includes(status))) {
       return res.status(400).json({ error: "Onbekende status." });
+    }
+    // Afrondchecklist: een opdracht gaat pas naar "Klaar voor afhalen" of "Afgerond" als geteld, afgewerkt en verpakt zijn afgevinkt.
+    const checklistOk = checklist !== undefined && checklist !== null && typeof checklist === "object"
+      && FINISH_CHECKLIST.every((item) => checklist[item.key] === true);
+    if (checklist !== undefined && !checklistOk) return res.status(400).json({ error: "Vink alle punten van de afrondchecklist af.", code: "checklist_required" });
+    if (status && FINISH_STATUSES.includes(status) && status !== (current.status || "Ingediend") && !(current as any).finishChecklist && !checklistOk) {
+      return res.status(400).json({ error: "Vink eerst de afrondchecklist af (geteld, afgewerkt, verpakt).", code: "checklist_required" });
+    }
+    if (reprint !== undefined) {
+      if (!hasPerm(info, "status_wijzigen")) return denyPerm(res);
+      const r = reprint as any;
+      const valid = r && typeof r === "object" && !Array.isArray(r)
+        && REPRINT_CAUSES.includes(r.cause)
+        && typeof r.description === "string" && r.description.trim().length > 0 && r.description.length <= 1000
+        && (r.quantity === undefined || r.quantity === null || (Number.isInteger(r.quantity) && r.quantity >= 0 && r.quantity <= 100000))
+        && (r.cost === undefined || r.cost === null || (typeof r.cost === "number" && Number.isFinite(r.cost) && r.cost >= 0 && r.cost <= 100000))
+        && (r.kind === "herdruk" || r.kind === "klacht");
+      if (!valid) return res.status(400).json({ error: "Vul soort, oorzaak en omschrijving van de herdruk of klacht in." });
+    }
+    if (reprintRemove !== undefined && (info.role !== "admin" || typeof reprintRemove !== "string")) {
+      return res.status(403).json({ error: "Alleen de beheerder kan een registratie verwijderen." });
     }
     if (note !== undefined && (typeof note !== "string" || note.length > 2000)) {
       return res.status(400).json({ error: "Invalid note." });
@@ -1504,6 +1526,35 @@ async function startServer() {
           internal: true
         });
       }
+      if (checklistOk && !(order as any).finishChecklist) {
+        (order as any).finishChecklist = { ...Object.fromEntries(FINISH_CHECKLIST.map((item) => [item.key, true])), by: actor, at: new Date().toISOString() };
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Afrondchecklist afgevinkt: ${FINISH_CHECKLIST.map((item) => item.label.toLowerCase()).join(", ")}.`, internal: true });
+      }
+
+      if (reprint !== undefined) {
+        const r = reprint as any;
+        const entry = {
+          id: crypto.randomBytes(8).toString("hex"),
+          kind: r.kind,
+          cause: r.cause,
+          description: r.description.trim(),
+          ...(Number.isInteger(r.quantity) ? { quantity: r.quantity } : {}),
+          ...(typeof r.cost === "number" ? { cost: Math.round(r.cost * 100) / 100 } : {}),
+          by: actor,
+          at: new Date().toISOString(),
+        };
+        (order as any).reprints = [...(Array.isArray((order as any).reprints) ? (order as any).reprints : []), entry].slice(-50);
+        order.history.push({ date: entry.at, status: order.status || "Ingediend", note: `${entry.kind === "herdruk" ? "Herdruk" : "Klacht"} geregistreerd (oorzaak: ${entry.cause.toLowerCase()}): ${entry.description}`, internal: true });
+      }
+      if (reprintRemove !== undefined) {
+        const list: any[] = Array.isArray((order as any).reprints) ? (order as any).reprints : [];
+        const target = list.find((item) => item.id === reprintRemove);
+        if (target) {
+          (order as any).reprints = list.filter((item) => item.id !== reprintRemove);
+          order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Registratie verwijderd: ${target.kind} (${target.cause}).`, internal: true });
+        }
+      }
+
       // Wie deed het? Alleen zichtbaar in de backoffice, nooit voor de klant.
       for (let index = historyStart; index < order.history.length; index += 1) (order.history[index] as any).by = actor;
     });

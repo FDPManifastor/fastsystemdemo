@@ -54,6 +54,8 @@ import { customerStatusLabel, isOffsetOrder, statusLabel } from './utils/statuse
 import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_RANK, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
 const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspace'));
 const CustomersPanel = lazy(() => import('./components/CustomersPanel'));
+import { FinishChecklistDialog, ReprintDialog, ReprintList, printWorkTicket } from './components/ProductionTools';
+import { needsFinishChecklist } from './utils/production';
 type AdminTab = 'overview' | 'files' | 'orders' | 'staff' | 'create_order' | 'customers';
 const ADMIN_TABS: AdminTab[] = ['overview', 'files', 'orders', 'staff', 'create_order', 'customers'];
 import { saveOrderToComputer } from './utils/saveOrderFolder';
@@ -233,6 +235,9 @@ export default function App() {
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
   /** "Herhaal order": nieuwe bon op basis van deze opdracht. */
   const [repeatingOrder, setRepeatingOrder] = useState<any | null>(null);
+  /** Afrondchecklist die wacht op afvinken (bij Klaar voor afhalen / Afgerond). */
+  const [checklistRequest, setChecklistRequest] = useState<{ order: any; status: string; resolve: (value: Record<string, boolean> | null) => void } | null>(null);
+  const [reprintOrder, setReprintOrder] = useState<any | null>(null);
   const [clientBranch, setClientBranch] = useState('');
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
   /** Opdracht afronden: gaat uit "Lopend" en naar de lijst "Afgerond". Los van "Werk gedaan". */
@@ -249,6 +254,15 @@ export default function App() {
     if (await putOrder(order.id, { status: 'Klaar voor Afhalen' })) await putOrder(order.id, { logNote: 'Opdracht heropend.' });
   };
   const putOrder = async (orderId: string, body: Record<string, unknown>) => {
+    // Naar "Klaar voor afhalen" of "Afgerond": eerst de afrondchecklist laten afvinken.
+    const target = orders.find((item) => item.id === orderId);
+    if (typeof body.status === 'string' && !body.checklist && target && needsFinishChecklist(target, body.status)) {
+      const status = body.status;
+      const checklist = await new Promise<Record<string, boolean> | null>((resolve) => setChecklistRequest({ order: target, status, resolve }));
+      setChecklistRequest(null);
+      if (!checklist) return false;
+      body = { ...body, checklist };
+    }
     try {
       const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
         method: 'PUT',
@@ -2784,6 +2798,25 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
 
   return (
     <div className={`min-h-screen ${activePortal === 'admin' ? 'bg-[#fffafa]' : 'bg-slate-50'} font-sans text-slate-900 overflow-x-hidden`}>
+      {checklistRequest && (
+        <FinishChecklistDialog
+          order={checklistRequest.order}
+          targetLabel={statusLabel(checklistRequest.status, checklistRequest.order)}
+          onConfirm={(checklist) => checklistRequest.resolve(checklist)}
+          onCancel={() => checklistRequest.resolve(null)}
+        />
+      )}
+      {reprintOrder && (
+        <ReprintDialog
+          order={reprintOrder}
+          onCancel={() => setReprintOrder(null)}
+          onSave={async (reprint) => {
+            const ok = await putOrder(reprintOrder.id, { reprint });
+            if (ok) setReprintOrder(null);
+            return ok;
+          }}
+        />
+      )}
       {repeatingOrder && (
         <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
           <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
@@ -4144,6 +4177,14 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                 🏷 Label printen
                               </button>
+                              <button type="button" onClick={() => printWorkTicket(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
+                                🧾 Werkbon printen
+                              </button>
+                              {can('status_wijzigen') && (
+                                <button type="button" onClick={() => setReprintOrder(order)} className="min-h-[48px] rounded-xl border border-orange-300 bg-orange-50 px-4 text-sm font-extrabold text-orange-900 hover:bg-orange-100 active:scale-[0.98]">
+                                  ⚠ Herdruk / klacht
+                                </button>
+                              )}
                               {can('status_wijzigen') && ((order.status || 'Ingediend') === 'Verzonden' ? (
                                 <button type="button" onClick={() => reopenOrder(order)} className="ml-auto min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-700 hover:bg-slate-50 active:scale-[0.98]">
                                   ↺ Heropenen
@@ -4154,6 +4195,8 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                 </button>
                               ))}
                             </div>
+
+                            <ReprintList order={order} onRemove={isOwner ? (id) => { if (window.confirm('Deze registratie verwijderen?')) putOrder(order.id, { reprintRemove: id }); } : undefined} />
 
                             {messageOpen?.id === order.id && (
                               <MessagePanel
