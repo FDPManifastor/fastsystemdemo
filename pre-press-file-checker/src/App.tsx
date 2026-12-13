@@ -58,7 +58,7 @@ const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspac
 const CustomersPanel = lazy(() => import('./components/CustomersPanel'));
 const ReportsPanel = lazy(() => import('./components/ReportsPanel'));
 const AdminLogPanel = lazy(() => import('./components/AdminLogPanel'));
-import { FinishChecklistDialog, ReprintDialog, ReprintList, printWorkTicket } from './components/ProductionTools';
+import { FinishChecklistDialog, ReprintDialog, ReprintList, printReadySlip, printWorkTicket } from './components/ProductionTools';
 import { needsFinishChecklist } from './utils/production';
 type AdminTab = 'overview' | 'files' | 'orders' | 'staff' | 'create_order' | 'customers' | 'reports' | 'log';
 const ADMIN_TABS: AdminTab[] = ['overview', 'files', 'orders', 'staff', 'create_order', 'customers', 'reports', 'log'];
@@ -2806,7 +2806,12 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
         <FinishChecklistDialog
           order={checklistRequest.order}
           targetLabel={statusLabel(checklistRequest.status, checklistRequest.order)}
-          onConfirm={(checklist) => checklistRequest.resolve(checklist)}
+          offerReadySlip={checklistRequest.status === 'Klaar voor Afhalen'}
+          onConfirm={(checklist, printSlip) => {
+            // In de klik zelf openen, anders blokkeert de browser het printvenster.
+            if (printSlip) void printReadySlip(checklistRequest.order);
+            checklistRequest.resolve(checklist);
+          }}
           onCancel={() => checklistRequest.resolve(null)}
         />
       )}
@@ -4190,6 +4195,9 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               )}
                               <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                 🏷 Label printen
+                              </button>
+                              <button type="button" onClick={() => printReadySlip(order)} className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-4 text-sm font-extrabold text-emerald-900 hover:bg-emerald-100 active:scale-[0.98]">
+                                ✅ Klaar bon printen
                               </button>
                               <button type="button" onClick={() => printWorkTicket(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                 🧾 Werkbon printen

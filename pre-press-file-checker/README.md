@@ -34,6 +34,7 @@ De opslaglogica staat in `storage.ts`; `server.ts` gebruikt alleen die functies.
 
 - **Klanten**: opdrachten met hetzelfde e-mailadres of telefoonnummer vormen één klant (`src/utils/customers.ts`). Klantnotities staan in `app_meta` (`customer_notes`). "Herhaal order" maakt een nieuwe bon met dezelfde klant en producten; bestanden van de vorige opdracht gaan als bijlage mee.
 - **Werkbon en scannen**: de werkbon (A5) heeft een QR-code naar `/scan/<opdracht>`. Op een ingelogde telefoon zet je daar met grote knoppen de volgende productiestap.
+- **Klaar bon** (100 × 150 mm): klantnaam groot, contactgegevens, opdracht, afhalen/bezorgen en wat nog te betalen is. Komt vanzelf in beeld als je een opdracht op "Klaar voor afhalen" zet (uit te vinken in de checklist) en is altijd los te printen vanaf de orderkaart.
 - **Afrondchecklist**: naar "Klaar voor afhalen" of "Afgerond" kan pas na afvinken van geteld, afgewerkt en verpakt (server controleert dit; `src/utils/production.ts`).
 - **Herdruk/klacht**: per opdracht vast te leggen met oorzaak, aantal en geschat verlies.
 - **Rapportage** (alleen beheerder): cijfers per periode, filiaal en medewerker, plus CSV-export voor Excel.

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import QRCode from 'qrcode';
 import { FINISH_CHECKLIST, REPRINT_CAUSES, reprintsOf, scanUrl, type ReprintKind } from '../utils/production';
 import { statusLabel, orderLines } from '../utils/statuses';
+import { BRANCH_DETAILS } from '../utils/branches';
 
 type AnyOrder = Record<string, any>;
 
@@ -21,13 +22,16 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
 }
 
 /** Afrondchecklist: pas na afvinken gaat de opdracht naar "Klaar voor afhalen" of "Afgerond". */
-export function FinishChecklistDialog({ order, targetLabel, onConfirm, onCancel }: {
+export function FinishChecklistDialog({ order, targetLabel, onConfirm, onCancel, offerReadySlip = false }: {
   order: AnyOrder;
   targetLabel: string;
-  onConfirm: (checklist: Record<string, boolean>) => void;
+  /** printSlip: de medewerker wil de Klaar bon printen (alleen als offerReadySlip). */
+  onConfirm: (checklist: Record<string, boolean>, printSlip: boolean) => void;
   onCancel: () => void;
+  offerReadySlip?: boolean;
 }) {
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const [printSlip, setPrintSlip] = useState(true);
   const allDone = FINISH_CHECKLIST.every((item) => checked[item.key]);
   return (
     <Modal title="Afrondchecklist" onClose={onCancel}>
@@ -44,9 +48,15 @@ export function FinishChecklistDialog({ order, targetLabel, onConfirm, onCancel 
           </li>
         ))}
       </ul>
+      {offerReadySlip && (
+        <label className="mt-4 flex cursor-pointer items-center gap-3 rounded-xl bg-slate-50 px-4 py-3 text-sm font-bold text-slate-700">
+          <input type="checkbox" className="h-5 w-5 accent-slate-900" checked={printSlip} onChange={(event) => setPrintSlip(event.target.checked)} />
+          Klaar bon printen (klantnaam en contactgegevens op de opdracht)
+        </label>
+      )}
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" onClick={onCancel} className="min-h-[48px] rounded-xl border border-slate-300 px-4 text-sm font-bold text-slate-700 hover:bg-slate-50">Annuleren</button>
-        <button type="button" disabled={!allDone} onClick={() => onConfirm(Object.fromEntries(FINISH_CHECKLIST.map((item) => [item.key, true])))} className="min-h-[48px] rounded-xl bg-emerald-600 px-5 text-sm font-black text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
+        <button type="button" disabled={!allDone} onClick={() => onConfirm(Object.fromEntries(FINISH_CHECKLIST.map((item) => [item.key, true])), offerReadySlip && printSlip)} className="min-h-[48px] rounded-xl bg-emerald-600 px-5 text-sm font-black text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
           Alles gedaan
         </button>
       </div>
@@ -190,6 +200,60 @@ ${order.extraInfo ? `<div class="box"><b>Extra info</b>${esc(order.extraInfo)}</
 ${files ? `<div class="box"><b>Bestanden</b><ul>${files}</ul></div>` : ''}
 <div class="check">${FINISH_CHECKLIST.map((item) => `<span>${esc(item.label)}</span>`).join('')}</div>
 <div class="foot"><span>Status bij printen: ${esc(statusLabel(order.status, order))}</span><span>Geprint ${esc(when(new Date().toISOString()))}</span></div>
+<script>window.onload=function(){setTimeout(function(){window.print()},250)}</script></body></html>`);
+  win.document.close();
+}
+
+/**
+ * Klaar bon (100 × 150 mm, zelfde formaat als het label): gaat op of bij de klare opdracht,
+ * zodat iedereen direct ziet voor wie het is en hoe de klant te bereiken is.
+ * Het venster wordt direct geopend (in de klik), zodat de pop-upblokkering het niet tegenhoudt.
+ */
+export async function printReadySlip(order: AnyOrder) {
+  const win = window.open('', '_blank', 'width=480,height=760');
+  if (!win) {
+    window.alert('Sta pop-ups toe om de Klaar bon te printen.');
+    return;
+  }
+  const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+  const lines = orderLines(order);
+  const phone = order.clientPhone && order.clientPhone !== '-' ? String(order.clientPhone) : '';
+  const branchName = BRANCH_DETAILS[order.branch || 'Amsterdam'] ? String(order.branch || 'Amsterdam') : 'Amsterdam';
+  const delivery = order.delivery_method === 'Bezorgen';
+  const address = [order.client_address, order.client_postcode_city].filter(Boolean).join(', ');
+  const owed = order.payment_status && order.payment_status !== 'Volledig betaald' ? Math.max(0, Number(order.remaining ?? order.grand_total ?? 0)) : 0;
+  const payment = order.payment_status ? (owed > 0 ? `Nog te betalen: ${euro(owed)}` : 'Betaald') : '';
+  const qr = await QRCode.toDataURL(scanUrl(String(order.id)), { margin: 1, width: 240, errorCorrectionLevel: 'M' });
+  const products = lines.slice(0, 6).map((line) => `<li><b>${esc(line.quantity)}×</b> ${esc(line.description)}</li>`).join('')
+    + (lines.length > 6 ? `<li>… en ${lines.length - 6} meer</li>` : '');
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Klaar bon ${esc(orderNo(order))}</title>
+<style>
+@page{size:100mm 150mm;margin:5mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;margin:0;color:#000}
+.banner{background:#000;color:#fff;text-align:center;font-weight:900;font-size:26px;letter-spacing:3px;padding:6px 0}
+.banner small{display:block;font-size:11px;letter-spacing:1px;font-weight:bold}
+.name{font-size:28px;font-weight:900;line-height:1.1;margin:10px 0 2px;word-break:break-word}
+.contact{font-size:13px;margin:1px 0}.big{font-size:17px;font-weight:bold}
+.box{border:2px solid #000;border-radius:4px;padding:5px 7px;margin-top:8px}
+.box h3{font-size:10px;text-transform:uppercase;margin:0 0 3px;letter-spacing:.5px}
+ul{margin:0;padding-left:16px;font-size:13px}
+.row{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:8px}
+.no{font-size:20px;font-weight:900}.meta{font-size:11px;margin:1px 0}.qr img{width:24mm;display:block}
+.pay{font-size:15px;font-weight:900;margin-top:6px}
+</style></head><body>
+<div class="banner">KLAAR<small>${delivery ? 'VOOR VERZENDING' : 'VOOR AFHALEN'} · ${esc(branchName.toUpperCase())}</small></div>
+<div class="name">${esc(order.clientName || order.contact_person || 'Klant')}</div>
+${order.contact_person && order.contact_person !== order.clientName ? `<p class="contact">t.a.v. ${esc(order.contact_person)}</p>` : ''}
+${phone ? `<p class="contact big">Tel: ${esc(phone)}</p>` : ''}
+${order.clientEmail ? `<p class="contact">${esc(order.clientEmail)}</p>` : ''}
+${delivery ? `<p class="contact"><b>Bezorgen:</b> ${esc(order.delivery_address || address)}</p>` : address ? `<p class="contact">${esc(address)}</p>` : ''}
+<div class="box"><h3>Opdracht</h3><ul>${products}</ul></div>
+${order.notes ? `<div class="box"><h3>Opmerking</h3><div style="font-size:12px">${esc(order.notes)}</div></div>` : ''}
+${payment ? `<p class="pay">${esc(payment)}</p>` : ''}
+<div class="row"><div>
+<div class="no">${esc(orderNo(order))}</div>
+<p class="meta">Klaar: ${esc(when(new Date().toISOString()))}</p>
+${order.assignedStaff ? `<p class="meta">Gemaakt door: ${esc(order.assignedStaff)}</p>` : ''}
+</div><div class="qr"><img src="${qr}" alt="QR-code"></div></div>
 <script>window.onload=function(){setTimeout(function(){window.print()},250)}</script></body></html>`);
   win.document.close();
 }
