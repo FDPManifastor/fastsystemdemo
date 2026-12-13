@@ -297,8 +297,17 @@ async function startServer() {
     "backFileName",
   ];
 
+  /**
+   * Ontwerpafbeeldingen (tot 6 MB per kant) gaan niet in de orderlijst mee: de werkplaats krijgt
+   * een adres waar de afbeelding los wordt opgehaald (/api/orders/:id/design/front|back).
+   */
   function serializeAdminOrder(order: any) {
-    const result = { ...order };
+    const { hasFrontImage, hasBackImage, ...result } = order;
+    const front = hasFrontImage ?? Boolean(order.imageSrcUrl);
+    const back = hasBackImage ?? Boolean(order.backImageSrcUrl);
+    const id = encodeURIComponent(String(order.id));
+    result.imageSrcUrl = front ? `/api/orders/${id}/design/front` : null;
+    result.backImageSrcUrl = back ? `/api/orders/${id}/design/back` : null;
     if (Array.isArray(order.customerFiles)) {
       result.customerFiles = order.customerFiles.map(({ dataUrl: _dataUrl, ...file }: any) => file);
     }
@@ -941,7 +950,7 @@ async function startServer() {
     res.json({ success: true });
   }));
 
-  const visibleOrders = async (info: SessionInfo) => (await storage.listOrders()).filter((order) => canSeeOrder(order, info)).map(serializeAdminOrder);
+  const visibleOrders = async (info: SessionInfo) => (await storage.listOrdersLight()).filter((order) => canSeeOrder(order, info)).map(serializeAdminOrder);
 
   app.get("/api/orders", requireStaffSession, asyncRoute(async (req, res) => {
     res.json(await visibleOrders(res.locals.session));
@@ -957,6 +966,18 @@ async function startServer() {
       return res.status(404).json({ error: "Order not found." });
     }
     res.json(serializeAdminOrder(order));
+  }));
+
+  app.get("/api/orders/:id/design/:side", requireStaffSession, asyncRoute(async (req, res) => {
+    const side = req.params.side;
+    if (side !== "front" && side !== "back") return res.status(404).json({ error: "File not found." });
+    const order = await storage.getOrder(req.params.id);
+    if (!order || !canSeeOrder(order, res.locals.session)) return res.status(404).json({ error: "File not found." });
+    const match = /^data:(image\/(?:png|jpeg));base64,(.+)$/.exec(String((side === "front" ? order.imageSrcUrl : order.backImageSrcUrl) || ""));
+    if (!match) return res.status(404).json({ error: "File not found." });
+    res.setHeader("Cache-Control", "private, no-cache");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return res.type(match[1]).send(Buffer.from(match[2], "base64"));
   }));
 
   app.get("/api/orders/:id/files/:fileId", requireStaffSession, asyncRoute(async (req, res) => {

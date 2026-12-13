@@ -24,6 +24,8 @@ export interface Storage {
   init(): Promise<void>;
   ping(): Promise<void>;
   listOrders(): Promise<Order[]>;
+  /** Zelfde lijst zonder de grote ontwerpafbeeldingen (imageSrcUrl/backImageSrcUrl); geeft hasFrontImage/hasBackImage. */
+  listOrdersLight(): Promise<Order[]>;
   getOrder(id: string): Promise<Order | null>;
   findOrderByTrackingToken(token: string): Promise<Order | null>;
   findOrderByUploadToken(token: string): Promise<Order | null>;
@@ -52,6 +54,12 @@ const DEFAULT_STAFF: StaffMember[] = [
 ];
 
 const DATA_URL_PATTERN = /^data:(application\/pdf|image\/png|image\/jpeg);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+/** Order zonder de inline ontwerpafbeeldingen, met vlaggetjes of ze er zijn. */
+export function lightOrder(order: Order): Order {
+  const { imageSrcUrl, backImageSrcUrl, ...rest } = order;
+  return { ...rest, hasFrontImage: Boolean(imageSrcUrl), hasBackImage: Boolean(backImageSrcUrl) };
+}
 
 function hashSessionId(sessionId: string) {
   return crypto.createHash("sha256").update(sessionId).digest("hex");
@@ -256,6 +264,16 @@ class PostgresStorage implements Storage {
     return result.rows.map((row) => row.data as Order);
   }
 
+  async listOrdersLight() {
+    const result = await this.pool.query(`
+      SELECT (data - 'imageSrcUrl' - 'backImageSrcUrl') || jsonb_build_object(
+        'hasFrontImage', COALESCE(data->>'imageSrcUrl', '') <> '',
+        'hasBackImage', COALESCE(data->>'backImageSrcUrl', '') <> ''
+      ) AS data
+      FROM orders ORDER BY created_at DESC`);
+    return result.rows.map((row) => row.data as Order);
+  }
+
   async getOrder(id: string) {
     const result = await this.pool.query("SELECT data FROM orders WHERE id = $1", [id]);
     return (result.rows[0]?.data as Order) || null;
@@ -421,6 +439,10 @@ class LocalFileStorage implements Storage {
 
   async listOrders() {
     return this.clone([...this.data.orders].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))));
+  }
+
+  async listOrdersLight() {
+    return (await this.listOrders()).map(lightOrder);
   }
 
   async getOrder(id: string) {
