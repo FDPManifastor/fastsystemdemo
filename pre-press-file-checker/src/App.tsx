@@ -227,6 +227,8 @@ export default function App() {
   });
   const [branchFilter, setBranchFilter] = useState<string>('Alle');
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
+  /** Opdrachtbon die opnieuw geprint wordt (alleen bekijken en printen). */
+  const [printingOrder, setPrintingOrder] = useState<any | null>(null);
   const [clientBranch, setClientBranch] = useState('');
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
   /** Opdracht afronden: gaat uit "Lopend" en naar de lijst "Afgerond". Los van "Werk gedaan". */
@@ -2776,6 +2778,22 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
 
   return (
     <div className={`min-h-screen ${activePortal === 'admin' ? 'bg-[#fffafa]' : 'bg-slate-50'} font-sans text-slate-900 overflow-x-hidden`}>
+      {printingOrder && (
+        <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
+          <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
+            <Suspense fallback={lazyFallback}>
+              <OrderTicketWorkspace
+                key={printingOrder.id}
+                products={STANDARD_PRODUCTS}
+                staff={staffList}
+                printOrder={printingOrder}
+                onPrintClose={() => setPrintingOrder(null)}
+                onViewOrders={() => setPrintingOrder(null)}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
       {editingOrder && (
         <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
           <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
@@ -4025,6 +4043,11 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               {can('status_wijzigen') && (
                                 <button type="button" onClick={() => logCustomerCall(order)} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                   📞 Klant gebeld
+                                </button>
+                              )}
+                              {order.order_type === 'opdrachtbon' && (
+                                <button type="button" onClick={() => setPrintingOrder(order)} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
+                                  🖨 Print bon
                                 </button>
                               )}
                               <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
