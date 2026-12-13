@@ -628,6 +628,28 @@ async function startServer() {
     }
   }
 
+  /** Klantbestanden en drukklare bestanden van een opdracht kopiëren (max. 20 bestanden, samen max. 40 MB). */
+  async function copyFilesForRepeat(source: Order) {
+    const sourceLabel = String(source.order_number || source.id);
+    const candidates = [
+      ...(Array.isArray(source.customerFiles) ? source.customerFiles : []),
+      ...(Array.isArray(source.extraFiles) ? source.extraFiles.filter((file: any) => file?.printReady) : []),
+    ].slice(0, 20);
+    const addFiles: NewFile[] = [];
+    const extraFiles: any[] = [];
+    let total = 0;
+    for (const meta of candidates) {
+      if (!meta?.id) continue;
+      const file = await storage.getFile(source.id, String(meta.id));
+      if (!file || total + file.data.length > 40 * 1024 * 1024) continue;
+      total += file.data.length;
+      const id = crypto.randomBytes(12).toString("hex");
+      addFiles.push({ id, fileName: file.fileName, fileType: file.fileType, dataUrl: `data:${file.fileType};base64,${file.data.toString("base64")}` });
+      extraFiles.push({ id, fileName: file.fileName, fileType: file.fileType, size: file.data.length, label: `Uit vorige opdracht ${sourceLabel}`, uploadedAt: new Date().toISOString(), ...(meta.printReady ? { printReady: true } : {}) });
+    }
+    return { addFiles, fields: { extraFiles } };
+  }
+
   async function createOrder(data: any, assignedStaff?: string, allowTicketFields = false, branch?: unknown, extras?: { addFiles: NewFile[]; fields: Record<string, unknown> }) {
     const safeData = sanitizeOrderData(data, allowTicketFields);
     if (!safeData) return null;
@@ -950,6 +972,36 @@ async function startServer() {
     res.json({ success: true });
   }));
 
+  // Klantnotities (bijv. "wil altijd 350 grams"), per klant-sleutel: e:<e-mail>, p:<telefoon> of n:<naam>.
+  const CUSTOMER_NOTES_KEY = "customer_notes";
+  const readCustomerNotes = async (): Promise<Record<string, { note: string; by: string; at: string }>> => {
+    try {
+      const parsed = JSON.parse((await storage.getMeta(CUSTOMER_NOTES_KEY)) || "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  app.get("/api/customer-notes", requireStaffSession, asyncRoute(async (_req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ notes: await readCustomerNotes() });
+  }));
+
+  app.put("/api/customer-notes", requireStaffSession, asyncRoute(async (req, res) => {
+    const info = res.locals.session as SessionInfo;
+    const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+    const note = typeof req.body?.note === "string" ? req.body.note.replace(/\r\n/g, "\n").trim() : null;
+    if (!/^[epno]:.{1,320}$/.test(key) || note === null || note.length > 2000) {
+      return res.status(400).json({ error: "Ongeldige klantnotitie (max. 2000 tekens)." });
+    }
+    const notes = await readCustomerNotes();
+    if (note) notes[key] = { note, by: await resolveActor(info, req.body?.actingAs), at: new Date().toISOString() };
+    else delete notes[key];
+    await storage.setMeta(CUSTOMER_NOTES_KEY, JSON.stringify(notes));
+    res.json({ success: true, note: notes[key] || null });
+  }));
+
   const visibleOrders = async (info: SessionInfo) => (await storage.listOrdersLight()).filter((order) => canSeeOrder(order, info)).map(serializeAdminOrder);
 
   app.get("/api/orders", requireStaffSession, asyncRoute(async (req, res) => {
@@ -1160,8 +1212,25 @@ async function startServer() {
     const assignedStaff = typeof orderData?.assignedStaff === "string" ? orderData.assignedStaff.trim() : "";
     const staffExists = !assignedStaff || (await storage.listStaff()).some((member) => member.name === assignedStaff);
     if (!staffExists) return res.status(400).json({ error: "Invalid staff assignment." });
-    const created = await createOrder(orderData, assignedStaff || undefined, true, newBranch);
+    // "Herhaal order": bestanden van de vorige opdracht gaan als bijlage mee naar de nieuwe bon.
+    let repeatExtras: { addFiles: NewFile[]; fields: Record<string, unknown> } | undefined;
+    const repeatOf = typeof req.body?.repeatOf === "string" ? req.body.repeatOf : "";
+    if (repeatOf) {
+      const source = await storage.getOrder(repeatOf);
+      if (!source || !canSeeOrder(source, info)) return res.status(404).json({ error: "De opdracht om te herhalen bestaat niet." });
+      repeatExtras = await copyFilesForRepeat(source);
+    }
+    const created = await createOrder(orderData, assignedStaff || undefined, true, newBranch, repeatExtras);
     if (!created) return res.status(400).json({ error: "Invalid order data." });
+    if (repeatOf) {
+      const label = String((await storage.getOrder(repeatOf))?.order_number || repeatOf);
+      const actor = await resolveActor(info, req.body?.actingAs);
+      await storage.updateOrder(created.order.id, (order) => {
+        order.repeatOf = repeatOf;
+        order.history = Array.isArray(order.history) ? order.history : [];
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Herhaling van opdracht ${label}.`, internal: true, by: actor } as any);
+      });
+    }
     return res.status(201).json({
       success: true,
       orderId: created.order.id,
