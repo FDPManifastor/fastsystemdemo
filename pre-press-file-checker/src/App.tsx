@@ -39,6 +39,7 @@ import {
   Shirt,
   Contact,
   BarChart3,
+  History,
 } from 'lucide-react';
 
 import { PrintProduct, FileAnalysis, FitMode, PrototypeStateOverride, StickerShape } from './types';
@@ -56,10 +57,11 @@ import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_RANK, URGENCY_STY
 const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspace'));
 const CustomersPanel = lazy(() => import('./components/CustomersPanel'));
 const ReportsPanel = lazy(() => import('./components/ReportsPanel'));
+const AdminLogPanel = lazy(() => import('./components/AdminLogPanel'));
 import { FinishChecklistDialog, ReprintDialog, ReprintList, printWorkTicket } from './components/ProductionTools';
 import { needsFinishChecklist } from './utils/production';
-type AdminTab = 'overview' | 'files' | 'orders' | 'staff' | 'create_order' | 'customers' | 'reports';
-const ADMIN_TABS: AdminTab[] = ['overview', 'files', 'orders', 'staff', 'create_order', 'customers', 'reports'];
+type AdminTab = 'overview' | 'files' | 'orders' | 'staff' | 'create_order' | 'customers' | 'reports' | 'log';
+const ADMIN_TABS: AdminTab[] = ['overview', 'files', 'orders', 'staff', 'create_order', 'customers', 'reports', 'log'];
 import { saveOrderToComputer } from './utils/saveOrderFolder';
 import { BRANCH_DETAILS } from './utils/branches';
 const BackofficeOverview = lazy(() => import('./components/BackofficeOverview'));
@@ -436,7 +438,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
     } catch { return 'overview'; }
   });
   useEffect(() => {
-    if (isAdminAuthenticated && sessionRole !== 'admin' && (adminSubTab === 'staff' || adminSubTab === 'reports')) setAdminSubTabState('overview');
+    if (isAdminAuthenticated && sessionRole !== 'admin' && (adminSubTab === 'staff' || adminSubTab === 'reports' || adminSubTab === 'log')) setAdminSubTabState('overview');
   }, [isAdminAuthenticated, sessionRole, adminSubTab]);
   const setAdminSubTab = (tab: AdminTab) => {
     setAdminSubTabState(tab);
@@ -1080,7 +1082,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
   };
 
   const handleDeleteOrder = async (orderId: string) => {
-    if (!window.confirm('Weet u zeker dat u deze bestelling wilt verwijderen uit de backoffice?')) return;
+    if (!window.confirm('Deze opdracht verwijderen? Hij gaat naar de prullenbak (Logboek) en is daar 30 dagen terug te zetten.')) return;
     try {
       const response = await fetch(`/api/orders/${orderId}`, {
         method: 'DELETE',
@@ -3468,7 +3470,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                   <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-800">Kies bovenaan bij “Ik ben” wie je bent. Dan komen jouw naam en hulpvragen goed in het logboek en overzicht.</p>
                 )}
                 {/* Backoffice hoofdmenu: grote knoppen, geschikt voor touchscreen/tablet */}
-                <div className="grid grid-cols-2 gap-3 select-none font-sans sm:grid-cols-4 lg:grid-cols-7">
+                <div className="grid grid-cols-2 gap-3 select-none font-sans sm:grid-cols-4 xl:grid-cols-8">
                   {([
                     { key: 'overview', label: 'Overzicht', icon: Grid, big: false, show: true, count: null as number | null, onSelect: () => setAdminSubTab('overview') },
                     { key: 'orders', label: 'Opdrachten', icon: Briefcase, big: true, show: true, count: orders.filter((o) => (o.status || 'Ingediend') !== 'Verzonden').length, onSelect: () => setAdminSubTab('orders') },
@@ -3476,6 +3478,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                     { key: 'files', label: 'Bestanden', icon: FolderOpen, big: false, show: true, count: parsedFilesList.length, onSelect: () => setAdminSubTab('files') },
                     { key: 'customers', label: 'Klanten', icon: Contact, big: false, show: true, count: null, onSelect: () => setAdminSubTab('customers') },
                     { key: 'reports', label: 'Rapportage', icon: BarChart3, big: false, show: isOwner, count: null, onSelect: () => setAdminSubTab('reports') },
+                    { key: 'log', label: 'Logboek', icon: History, big: false, show: isOwner, count: null, onSelect: () => setAdminSubTab('log') },
                     { key: 'staff', label: 'Personeel', icon: Users, big: false, show: isOwner, count: staffList.length, onSelect: () => { setAdminSubTab('staff'); fetchAdminStaff(); } },
                   ]).filter((tab) => tab.show).map((tab) => {
                     const active = adminSubTab === tab.key;
@@ -3518,6 +3521,10 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                       me={sessionRole === 'branch' ? currentPerson : ''}
                       onHelpAction={(orderId, body) => putOrder(orderId, body)}
                     />
+                  </Suspense>
+                ) : adminSubTab === 'log' && isOwner ? (
+                  <Suspense fallback={lazyFallback}>
+                    <AdminLogPanel onRestored={fetchAdminOrders} />
                   </Suspense>
                 ) : adminSubTab === 'reports' && isOwner ? (
                   <Suspense fallback={lazyFallback}>

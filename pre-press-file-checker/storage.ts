@@ -18,6 +18,7 @@ export type StaffMember = { id: string; name: string; role: string; branch?: str
 export type NewFile = { id: string; fileName: string; fileType: string; dataUrl: string };
 export type StoredFileData = { fileName: string; fileType: string; data: Buffer };
 export type OrderChanges = { addFiles?: NewFile[]; removeFileIds?: string[] };
+export type AuditEntry = { id?: string; at?: string; actor: string; action: string; orderId?: string; details?: Record<string, unknown> };
 
 export interface Storage {
   kind: "postgres" | "local-file";
@@ -32,7 +33,15 @@ export interface Storage {
   insertOrder(order: Order, changes?: OrderChanges): Promise<void>;
   /** Leest de order, laat `mutate` hem aanpassen en slaat hem atomair op. Return `false` om af te breken. */
   updateOrder(id: string, mutate: (order: Order) => OrderChanges | void | false | Promise<OrderChanges | void | false>): Promise<Order | null>;
-  deleteOrder(id: string): Promise<boolean>;
+  /** Zet de opdracht in de prullenbak (blijft terug te zetten tot hij definitief wordt opgeruimd). */
+  deleteOrder(id: string, by?: string): Promise<boolean>;
+  /** Opdrachten in de prullenbak (zonder ontwerpafbeeldingen), met deletedAt/deletedBy. */
+  listDeletedOrders(): Promise<Order[]>;
+  restoreOrder(id: string): Promise<Order | null>;
+  /** Definitief verwijderen wat vóór `before` in de prullenbak is gezet; geeft het aantal terug. */
+  purgeDeletedOrders(before: Date): Promise<number>;
+  addAudit(entry: AuditEntry): Promise<void>;
+  listAudit(options?: { limit?: number; orderId?: string }): Promise<AuditEntry[]>;
   getFile(orderId: string, fileId: string): Promise<StoredFileData | null>;
   listStaff(): Promise<StaffMember[]>;
   addStaff(member: StaffMember): Promise<void>;
@@ -140,6 +149,18 @@ class PostgresStorage implements Storage {
       );
       CREATE INDEX IF NOT EXISTS orders_upload_tokens_idx ON orders USING GIN (upload_tokens);
       CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders (created_at DESC);
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id BIGSERIAL PRIMARY KEY,
+        at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        order_id TEXT,
+        details JSONB NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS audit_log_at_idx ON audit_log (at DESC);
+      CREATE INDEX IF NOT EXISTS audit_log_order_idx ON audit_log (order_id);
 
       CREATE TABLE IF NOT EXISTS order_files (
         id TEXT PRIMARY KEY,
@@ -260,7 +281,7 @@ class PostgresStorage implements Storage {
   }
 
   async listOrders() {
-    const result = await this.pool.query("SELECT data FROM orders ORDER BY created_at DESC");
+    const result = await this.pool.query("SELECT data FROM orders WHERE deleted_at IS NULL ORDER BY created_at DESC");
     return result.rows.map((row) => row.data as Order);
   }
 
@@ -270,22 +291,22 @@ class PostgresStorage implements Storage {
         'hasFrontImage', COALESCE(data->>'imageSrcUrl', '') <> '',
         'hasBackImage', COALESCE(data->>'backImageSrcUrl', '') <> ''
       ) AS data
-      FROM orders ORDER BY created_at DESC`);
+      FROM orders WHERE deleted_at IS NULL ORDER BY created_at DESC`);
     return result.rows.map((row) => row.data as Order);
   }
 
   async getOrder(id: string) {
-    const result = await this.pool.query("SELECT data FROM orders WHERE id = $1", [id]);
+    const result = await this.pool.query("SELECT data FROM orders WHERE id = $1 AND deleted_at IS NULL", [id]);
     return (result.rows[0]?.data as Order) || null;
   }
 
   async findOrderByTrackingToken(token: string) {
-    const result = await this.pool.query("SELECT data FROM orders WHERE tracking_token = $1", [token]);
+    const result = await this.pool.query("SELECT data FROM orders WHERE tracking_token = $1 AND deleted_at IS NULL", [token]);
     return (result.rows[0]?.data as Order) || null;
   }
 
   async findOrderByUploadToken(token: string) {
-    const result = await this.pool.query("SELECT data FROM orders WHERE upload_tokens @> ARRAY[$1::text]", [token]);
+    const result = await this.pool.query("SELECT data FROM orders WHERE upload_tokens @> ARRAY[$1::text] AND deleted_at IS NULL", [token]);
     return (result.rows[0]?.data as Order) || null;
   }
 
@@ -298,7 +319,7 @@ class PostgresStorage implements Storage {
 
   async updateOrder(id: string, mutate: (order: Order) => OrderChanges | void | false | Promise<OrderChanges | void | false>) {
     return this.transaction(async (client) => {
-      const result = await client.query("SELECT data FROM orders WHERE id = $1 FOR UPDATE", [id]);
+      const result = await client.query("SELECT data FROM orders WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", [id]);
       const order = result.rows[0]?.data as Order | undefined;
       if (!order) return null;
       const changes = await mutate(order);
@@ -309,9 +330,55 @@ class PostgresStorage implements Storage {
     });
   }
 
-  async deleteOrder(id: string) {
-    const result = await this.pool.query("DELETE FROM orders WHERE id = $1", [id]);
+  async deleteOrder(id: string, by = "") {
+    const result = await this.pool.query(
+      `UPDATE orders SET deleted_at = now(), data = data || jsonb_build_object('deletedAt', to_jsonb(now()), 'deletedBy', $2::text)
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [id, by]
+    );
     return Boolean(result.rowCount);
+  }
+
+  async listDeletedOrders() {
+    const result = await this.pool.query(`
+      SELECT (data - 'imageSrcUrl' - 'backImageSrcUrl') AS data
+      FROM orders WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`);
+    return result.rows.map((row) => row.data as Order);
+  }
+
+  async restoreOrder(id: string) {
+    const result = await this.pool.query(
+      "UPDATE orders SET deleted_at = NULL, data = data - 'deletedAt' - 'deletedBy' WHERE id = $1 AND deleted_at IS NOT NULL RETURNING data",
+      [id]
+    );
+    return (result.rows[0]?.data as Order) || null;
+  }
+
+  async purgeDeletedOrders(before: Date) {
+    const result = await this.pool.query("DELETE FROM orders WHERE deleted_at IS NOT NULL AND deleted_at < $1", [before]);
+    return result.rowCount || 0;
+  }
+
+  async addAudit(entry: AuditEntry) {
+    await this.pool.query(
+      "INSERT INTO audit_log (actor, action, order_id, details) VALUES ($1, $2, $3, $4)",
+      [entry.actor || "Onbekend", entry.action, entry.orderId || null, JSON.stringify(entry.details || {})]
+    );
+  }
+
+  async listAudit(options: { limit?: number; orderId?: string } = {}) {
+    const limit = Math.min(Math.max(options.limit || 200, 1), 1000);
+    const result = options.orderId
+      ? await this.pool.query("SELECT id, at, actor, action, order_id, details FROM audit_log WHERE order_id = $1 ORDER BY at DESC LIMIT $2", [options.orderId, limit])
+      : await this.pool.query("SELECT id, at, actor, action, order_id, details FROM audit_log ORDER BY at DESC LIMIT $1", [limit]);
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      at: new Date(row.at).toISOString(),
+      actor: row.actor as string,
+      action: row.action as string,
+      orderId: (row.order_id as string) || undefined,
+      details: row.details as Record<string, unknown>,
+    }));
   }
 
   async getFile(orderId: string, fileId: string) {
@@ -382,6 +449,9 @@ type LocalData = {
   staff: StaffMember[];
   sessions: Record<string, number>;
   meta?: Record<string, string>;
+  /** Prullenbak: verwijderde opdrachten met hun bestanden blijven tot het definitief opruimen bewaard. */
+  deleted?: Order[];
+  audit?: AuditEntry[];
 };
 
 class LocalFileStorage implements Storage {
@@ -393,7 +463,7 @@ class LocalFileStorage implements Storage {
   async init() {
     const existing = readLegacyJson("local-data.json");
     if (existing && Array.isArray(existing.orders)) {
-      this.data = { orders: existing.orders, files: existing.files || {}, staff: existing.staff || [], sessions: existing.sessions || {}, meta: existing.meta || {} };
+      this.data = { orders: existing.orders, files: existing.files || {}, staff: existing.staff || [], sessions: existing.sessions || {}, meta: existing.meta || {}, deleted: existing.deleted || [], audit: existing.audit || [] };
       return;
     }
 
@@ -479,16 +549,58 @@ class LocalFileStorage implements Storage {
     });
   }
 
-  deleteOrder(id: string) {
+  deleteOrder(id: string, by = "") {
     return this.serial(() => {
-      const before = this.data.orders.length;
-      this.data.orders = this.data.orders.filter((order) => order.id !== id);
+      const order = this.data.orders.find((item) => item.id === id);
+      if (!order) return false;
+      this.data.orders = this.data.orders.filter((item) => item.id !== id);
+      this.data.deleted = [{ ...order, deletedAt: new Date().toISOString(), deletedBy: by }, ...(this.data.deleted || [])];
+      this.persist();
+      return true;
+    });
+  }
+
+  async listDeletedOrders() {
+    return this.clone(this.data.deleted || []).map(({ imageSrcUrl: _front, backImageSrcUrl: _back, ...order }) => order);
+  }
+
+  restoreOrder(id: string) {
+    return this.serial(() => {
+      const order = (this.data.deleted || []).find((item) => item.id === id);
+      if (!order) return null;
+      const { deletedAt: _at, deletedBy: _by, ...restored } = order;
+      this.data.deleted = (this.data.deleted || []).filter((item) => item.id !== id);
+      this.data.orders.unshift(restored);
+      this.persist();
+      return this.clone(restored);
+    });
+  }
+
+  purgeDeletedOrders(before: Date) {
+    return this.serial(() => {
+      const expired = (this.data.deleted || []).filter((item) => new Date(item.deletedAt) < before);
+      if (!expired.length) return 0;
+      const ids = new Set(expired.map((item) => item.id));
+      this.data.deleted = (this.data.deleted || []).filter((item) => !ids.has(item.id));
       for (const [fileId, file] of Object.entries(this.data.files)) {
-        if (file.orderId === id) delete this.data.files[fileId];
+        if (ids.has(file.orderId)) delete this.data.files[fileId];
       }
       this.persist();
-      return this.data.orders.length !== before;
+      return expired.length;
     });
+  }
+
+  addAudit(entry: AuditEntry) {
+    return this.serial(() => {
+      const id = String(Date.now()) + crypto.randomBytes(3).toString("hex");
+      this.data.audit = [{ ...entry, id, at: new Date().toISOString(), details: entry.details || {} }, ...(this.data.audit || [])].slice(0, 5000);
+      this.persist();
+    });
+  }
+
+  async listAudit(options: { limit?: number; orderId?: string } = {}) {
+    const limit = Math.min(Math.max(options.limit || 200, 1), 1000);
+    return this.clone((this.data.audit || []).filter((entry) => !options.orderId || entry.orderId === options.orderId).slice(0, limit));
   }
 
   async getFile(orderId: string, fileId: string) {

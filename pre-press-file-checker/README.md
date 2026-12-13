@@ -30,6 +30,18 @@ Orders, klantbestanden, medewerkers en admin-sessies worden opgeslagen in een Po
 
 De opslaglogica staat in `storage.ts`; `server.ts` gebruikt alleen die functies.
 
+## Werkplaats: klanten, productie, rapportage en logboek
+
+- **Klanten**: opdrachten met hetzelfde e-mailadres of telefoonnummer vormen één klant (`src/utils/customers.ts`). Klantnotities staan in `app_meta` (`customer_notes`). "Herhaal order" maakt een nieuwe bon met dezelfde klant en producten; bestanden van de vorige opdracht gaan als bijlage mee.
+- **Werkbon en scannen**: de werkbon (A5) heeft een QR-code naar `/scan/<opdracht>`. Op een ingelogde telefoon zet je daar met grote knoppen de volgende productiestap.
+- **Afrondchecklist**: naar "Klaar voor afhalen" of "Afgerond" kan pas na afvinken van geteld, afgewerkt en verpakt (server controleert dit; `src/utils/production.ts`).
+- **Herdruk/klacht**: per opdracht vast te leggen met oorzaak, aantal en geschat verlies.
+- **Rapportage** (alleen beheerder): cijfers per periode, filiaal en medewerker, plus CSV-export voor Excel.
+- **Logboek** (alleen beheerder):
+  - Wijzigingslog in de tabel `audit_log`: bedragen, betalingen, klantgegevens, status, medewerker, verwijderen/terugzetten, medewerkers en rechten.
+  - Prullenbak: een verwijderde opdracht krijgt `deleted_at` en is 30 dagen terug te zetten; daarna ruimt de server hem automatisch op.
+  - Bewaartermijn: bestanden van afgeronde opdrachten worden na X maanden (standaard 6) verwijderd. Dit staat standaard **uit**; de beheerder zet het aan in het Logboek en ziet vooraf welke opdrachten het betreft.
+
 ## 3D-map van de website (`/map`)
 
 `/map` toont het FDP Register (Notion: FD Printing Center → FDP Register → Register) als draaibare 3D-map: gebieden en onderdelen als punten, "hoort bij" als vaste lijn en "hangt af van" als gestreepte lijn. Klik op een punt voor beschrijving, pad in de repo en links; zoek of filter op gebied.
