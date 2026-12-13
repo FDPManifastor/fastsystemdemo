@@ -58,7 +58,8 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
 
   return (
     <div onClick={(event) => event.stopPropagation()} className="space-y-2.5 border-b border-slate-200 bg-white px-4 py-3">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span className="text-xs font-bold text-slate-700">Status</span>
         {/* Stappenbalk: vijf stappen aan elkaar, huidige stap donker */}
         <ol className="grid min-w-[20rem] flex-1 overflow-hidden rounded-lg border border-slate-300" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }} aria-label="Status van de opdracht">
           {steps.map((step, stepIndex) => {
@@ -84,13 +85,9 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
         </ol>
         {canEdit && !done && (
           <>
-            {waiting ? (
+            {waiting && (
               <button type="button" disabled={busy} onClick={() => run({ status: 'In Controle' })} className={`${btn} border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100`}>
-                ▶ Klant heeft gereageerd
-              </button>
-            ) : (
-              <button type="button" disabled={busy} onClick={async () => { if (await run({ status: 'Actie Vereist' })) onAskCustomer?.(); }} className={`${btn} border border-slate-300 bg-white text-slate-700 hover:bg-slate-50`}>
-                ⏸ Wacht op klant
+                Wacht op klant · klant heeft gereageerd
               </button>
             )}
             {needsOffsetPlan && (
@@ -100,7 +97,7 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
             )}
             {next && !waiting && (
               <button type="button" disabled={busy} onClick={() => goTo(next.code)} className={`${btn} bg-slate-900 font-bold text-white hover:bg-slate-700`}>
-                Naar {next.label.toLowerCase()} ▶
+                Volgende stap: {next.label.toLowerCase()} ▶
               </button>
             )}
           </>

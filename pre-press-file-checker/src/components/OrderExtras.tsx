@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FileThumb, TicketPrepressModal, getUploadFileType, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, readFileAsDataUrl } from './ticket/TicketTools';
 import { formatWhen, helpRequestsOf, orderProgress, type AnyOrder } from '../utils/orderProgress';
 
@@ -113,11 +113,11 @@ export function WorkTaskBox({ order, me, canEdit, act }: { order: AnyOrder; me: 
   return (
     <div
       onClick={(event) => event.stopPropagation()}
-      className={`flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-start sm:justify-between ${done ? 'border-emerald-100 bg-emerald-50/60' : 'border-amber-100 bg-amber-50/70'}`}
+      className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between"
     >
       <div className="min-w-0 flex-1">
-        <h5 className={`text-xs font-bold uppercase tracking-widest ${done ? 'text-emerald-800' : 'text-amber-900'}`}>
-          {done ? '✓ Werk gedaan' : '🛠 Wat moet er gebeuren'}
+        <h5 className={`text-sm font-bold ${done ? 'text-emerald-800' : 'text-slate-900'}`}>
+          {done ? '✓ Werk gedaan' : 'Wat moet er gebeuren'}
         </h5>
         <ul className={`mt-1.5 space-y-0.5 text-sm ${done ? 'text-slate-500 line-through decoration-emerald-400' : 'text-slate-900'}`}>
           {items.map((item, index) => <li key={index} className={item.startsWith('↳') ? 'pl-4 text-xs text-slate-600' : 'font-bold'}>{item.startsWith('↳') ? item : `• ${item}`}</li>)}
@@ -186,6 +186,89 @@ export function ProgressMini({ order, compact = false }: { order: AnyOrder; comp
       </span>
       {done}/{steps.length}{compact ? '' : next ? ` · nu: ${next.label}` : ' · klaar'}
     </span>
+  );
+}
+
+/** Eén afvinklijst: wat is gedaan (met naam en tijd) en wat moet nog, in volgorde. */
+export function ProgressChecklist({ order }: { order: AnyOrder }) {
+  const steps = orderProgress(order);
+  const doneCount = steps.filter((step) => step.done).length;
+  const firstOpen = steps.findIndex((step) => !step.done);
+  const help = helpRequestsOf(order).filter((item) => item.status === 'open' || item.status === 'accepted');
+  return (
+    <div className="space-y-2">
+      <p className="flex items-baseline justify-between gap-2">
+        <span className="text-xs font-bold text-slate-700">Voortgang</span>
+        <span className="text-xs text-slate-500">{doneCount} van {steps.length} gedaan</span>
+      </p>
+      <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+        {steps.map((step, index) => (
+          <li key={step.key} className="flex gap-2 text-sm">
+            <span aria-hidden="true" className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold ${step.done ? 'border-emerald-700 bg-emerald-700 text-white' : index === firstOpen ? 'border-slate-900 bg-white' : 'border-slate-300 bg-white'}`}>{step.done ? '✓' : ''}</span>
+            <span className="min-w-0">
+              <span className={step.done ? 'text-slate-500' : index === firstOpen ? 'font-semibold text-slate-900' : 'text-slate-800'}>{step.label}</span>
+              <span className="sr-only">{step.done ? ' (gedaan)' : ' (nog doen)'}</span>
+              {step.done && (step.who || step.when) && <span className="block text-[11px] text-slate-500">{[step.who, formatWhen(step.when)].filter(Boolean).join(' · ')}</span>}
+              {!step.done && step.detail && <span className="block text-[11px] text-slate-500">{step.detail}</span>}
+            </span>
+          </li>
+        ))}
+        {help.map((item) => (
+          <li key={item.id} className="flex gap-2 text-sm">
+            <span aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 rounded border border-indigo-400 bg-indigo-100" />
+            <span className="min-w-0">
+              <span className="text-slate-800">Hulp: {item.to}</span>
+              <span className="block text-[11px] text-slate-500">{item.message} · {item.status === 'open' ? 'wacht op antwoord' : 'geaccepteerd'}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Regel met label links en waarde rechts, voor de gegevenskolom. */
+export function InfoRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 text-sm">
+      <span className="shrink-0 text-slate-500">{label}</span>
+      <span className="min-w-0 text-right font-medium text-slate-900">{children}</span>
+    </div>
+  );
+}
+
+export interface ActionMenuItem { label: string; onClick: () => void; hidden?: boolean; tone?: 'rose' }
+
+/** Uitklapknop met een korte lijst acties. Sluit bij een klik erbuiten of Escape. */
+export function ActionMenu({ label, items }: { label: string; items: ActionMenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = items.filter((item) => !item.hidden);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => { if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  if (shown.length === 0) return null;
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-haspopup="menu" className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold ${open ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}>
+        {label}
+        <span aria-hidden="true" className={`text-[10px] transition-transform ${open ? 'rotate-180' : ''}`}>▼</span>
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 top-full z-20 mt-1 flex min-w-[13rem] flex-col rounded-lg border border-slate-300 bg-white p-1 shadow-lg">
+          {shown.map((item) => (
+            <button key={item.label} type="button" role="menuitem" onClick={() => { setOpen(false); item.onClick(); }} className={`min-h-[40px] rounded-md px-3 text-left text-sm font-medium hover:bg-slate-100 ${item.tone === 'rose' ? 'text-rose-800' : 'text-slate-900'}`}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
