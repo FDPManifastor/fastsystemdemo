@@ -13,10 +13,16 @@ const isMap3d = new URLSearchParams(window.location.search).get('view') === '3d'
 const DraftUploadPage = lazy(() => import('./components/DraftUploadPage.tsx'));
 const isUploadRoute = window.location.pathname.replace(/\/+$/, '') === '/upload';
 const isMapRoute = window.location.pathname.replace(/\/+$/, '') === '/map';
+const ScanOrderPage = lazy(() => import('./components/ScanOrderPage.tsx'));
+const isScanRoute = /^\/scan\/[^/]+\/?$/.test(window.location.pathname);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {isUploadRoute ? (
+    {isScanRoute ? (
+      <Suspense fallback={null}>
+        <ScanOrderPage />
+      </Suspense>
+    ) : isUploadRoute ? (
       <Suspense fallback={null}>
         <DraftUploadPage />
       </Suspense>

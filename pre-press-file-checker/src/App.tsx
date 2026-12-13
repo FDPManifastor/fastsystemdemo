@@ -36,7 +36,10 @@ import {
   PlusCircle,
   ClipboardList,
   ChevronDown,
-  Shirt
+  Shirt,
+  Contact,
+  BarChart3,
+  History,
 } from 'lucide-react';
 
 import { PrintProduct, FileAnalysis, FitMode, PrototypeStateOverride, StickerShape } from './types';
@@ -52,6 +55,13 @@ import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
 import { customerStatusLabel, isOffsetOrder, statusLabel } from './utils/statuses';
 import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_RANK, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
 const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspace'));
+const CustomersPanel = lazy(() => import('./components/CustomersPanel'));
+const ReportsPanel = lazy(() => import('./components/ReportsPanel'));
+const AdminLogPanel = lazy(() => import('./components/AdminLogPanel'));
+import { FinishChecklistDialog, ReprintDialog, ReprintList, printReadySlip, printWorkTicket } from './components/ProductionTools';
+import { needsFinishChecklist } from './utils/production';
+type AdminTab = 'overview' | 'files' | 'orders' | 'staff' | 'create_order' | 'customers' | 'reports' | 'log';
+const ADMIN_TABS: AdminTab[] = ['overview', 'files', 'orders', 'staff', 'create_order', 'customers', 'reports', 'log'];
 import { saveOrderToComputer } from './utils/saveOrderFolder';
 import { BRANCH_DETAILS } from './utils/branches';
 const BackofficeOverview = lazy(() => import('./components/BackofficeOverview'));
@@ -227,6 +237,11 @@ export default function App() {
   });
   const [branchFilter, setBranchFilter] = useState<string>('Alle');
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
+  /** "Herhaal order": nieuwe bon op basis van deze opdracht. */
+  const [repeatingOrder, setRepeatingOrder] = useState<any | null>(null);
+  /** Afrondchecklist die wacht op afvinken (bij Klaar voor afhalen / Afgerond). */
+  const [checklistRequest, setChecklistRequest] = useState<{ order: any; status: string; resolve: (value: Record<string, boolean> | null) => void } | null>(null);
+  const [reprintOrder, setReprintOrder] = useState<any | null>(null);
   const [clientBranch, setClientBranch] = useState('');
   const [savingOrderId, setSavingOrderId] = useState<string | null>(null);
   /** Opdracht afronden: gaat uit "Lopend" en naar de lijst "Afgerond". Los van "Werk gedaan". */
@@ -243,6 +258,15 @@ export default function App() {
     if (await putOrder(order.id, { status: 'Klaar voor Afhalen' })) await putOrder(order.id, { logNote: 'Opdracht heropend.' });
   };
   const putOrder = async (orderId: string, body: Record<string, unknown>) => {
+    // Naar "Klaar voor afhalen" of "Afgerond": eerst de afrondchecklist laten afvinken.
+    const target = orders.find((item) => item.id === orderId);
+    if (typeof body.status === 'string' && !body.checklist && target && needsFinishChecklist(target, body.status)) {
+      const status = body.status;
+      const checklist = await new Promise<Record<string, boolean> | null>((resolve) => setChecklistRequest({ order: target, status, resolve }));
+      setChecklistRequest(null);
+      if (!checklist) return false;
+      body = { ...body, checklist };
+    }
     try {
       const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
         method: 'PUT',
@@ -406,17 +430,17 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [adminCategoryFilter, setAdminCategoryFilter] = useState<string>('All');
   const startedOnTicketRoute = window.location.pathname.replace(/\/+$/, '') === '/opdrachtbon';
-  const [adminSubTab, setAdminSubTabState] = useState<'overview' | 'files' | 'orders' | 'staff' | 'create_order'>(() => {
+  const [adminSubTab, setAdminSubTabState] = useState<AdminTab>(() => {
     try {
       const saved = window.sessionStorage.getItem('fd_admin_tab');
       if (startedOnTicketRoute) return 'create_order';
-      return saved === 'orders' || saved === 'staff' || saved === 'create_order' || saved === 'files' || saved === 'overview' ? saved : 'overview';
+      return ADMIN_TABS.includes(saved as AdminTab) ? (saved as AdminTab) : 'overview';
     } catch { return 'overview'; }
   });
   useEffect(() => {
-    if (isAdminAuthenticated && sessionRole !== 'admin' && adminSubTab === 'staff') setAdminSubTabState('overview');
+    if (isAdminAuthenticated && sessionRole !== 'admin' && (adminSubTab === 'staff' || adminSubTab === 'reports' || adminSubTab === 'log')) setAdminSubTabState('overview');
   }, [isAdminAuthenticated, sessionRole, adminSubTab]);
-  const setAdminSubTab = (tab: 'overview' | 'files' | 'orders' | 'staff' | 'create_order') => {
+  const setAdminSubTab = (tab: AdminTab) => {
     setAdminSubTabState(tab);
     try { window.sessionStorage.setItem('fd_admin_tab', tab); } catch { /* geen opslag */ }
   };
@@ -1058,7 +1082,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
   };
 
   const handleDeleteOrder = async (orderId: string) => {
-    if (!window.confirm('Weet u zeker dat u deze bestelling wilt verwijderen uit de backoffice?')) return;
+    if (!window.confirm('Deze opdracht verwijderen? Hij gaat naar de prullenbak (Logboek) en is daar 30 dagen terug te zetten.')) return;
     try {
       const response = await fetch(`/api/orders/${orderId}`, {
         method: 'DELETE',
@@ -2778,6 +2802,47 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
 
   return (
     <div className={`min-h-screen ${activePortal === 'admin' ? 'bg-[#fffafa]' : 'bg-slate-50'} font-sans text-slate-900 overflow-x-hidden`}>
+      {checklistRequest && (
+        <FinishChecklistDialog
+          order={checklistRequest.order}
+          targetLabel={statusLabel(checklistRequest.status, checklistRequest.order)}
+          offerReadySlip={checklistRequest.status === 'Klaar voor Afhalen'}
+          onConfirm={(checklist, printSlip) => {
+            // In de klik zelf openen, anders blokkeert de browser het printvenster.
+            if (printSlip) void printReadySlip(checklistRequest.order);
+            checklistRequest.resolve(checklist);
+          }}
+          onCancel={() => checklistRequest.resolve(null)}
+        />
+      )}
+      {reprintOrder && (
+        <ReprintDialog
+          order={reprintOrder}
+          onCancel={() => setReprintOrder(null)}
+          onSave={async (reprint) => {
+            const ok = await putOrder(reprintOrder.id, { reprint });
+            if (ok) setReprintOrder(null);
+            return ok;
+          }}
+        />
+      )}
+      {repeatingOrder && (
+        <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
+          <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
+            <Suspense fallback={lazyFallback}>
+              <OrderTicketWorkspace
+                products={STANDARD_PRODUCTS}
+                staff={staffList}
+                repeatOrder={repeatingOrder}
+                fixedBranch={sessionRole === 'branch' ? sessionBranch : undefined}
+                onEditCancel={() => setRepeatingOrder(null)}
+                onOrderCreated={() => fetchAdminOrders()}
+                onViewOrders={() => { setRepeatingOrder(null); fetchAdminOrders(); }}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
       {editingOrder && (
         <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
           <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
@@ -3410,12 +3475,15 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                   <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-800">Kies bovenaan bij “Ik ben” wie je bent. Dan komen jouw naam en hulpvragen goed in het logboek en overzicht.</p>
                 )}
                 {/* Backoffice hoofdmenu: grote knoppen, geschikt voor touchscreen/tablet */}
-                <div className="grid grid-cols-2 gap-3 select-none font-sans sm:grid-cols-3 lg:grid-cols-5">
+                <div className="grid grid-cols-2 gap-3 select-none font-sans sm:grid-cols-4 xl:grid-cols-8">
                   {([
                     { key: 'overview', label: 'Overzicht', icon: Grid, big: false, show: true, count: null as number | null, onSelect: () => setAdminSubTab('overview') },
                     { key: 'orders', label: 'Opdrachten', icon: Briefcase, big: true, show: true, count: orders.filter((o) => (o.status || 'Ingediend') !== 'Verzonden').length, onSelect: () => setAdminSubTab('orders') },
                     { key: 'create_order', label: 'Opdrachtbon', icon: PlusCircle, big: true, show: can('bon_maken'), count: null, onSelect: () => { setAdminSubTab('create_order'); setManualCreatedOrder(null); } },
                     { key: 'files', label: 'Bestanden', icon: FolderOpen, big: false, show: true, count: parsedFilesList.length, onSelect: () => setAdminSubTab('files') },
+                    { key: 'customers', label: 'Klanten', icon: Contact, big: false, show: true, count: null, onSelect: () => setAdminSubTab('customers') },
+                    { key: 'reports', label: 'Rapportage', icon: BarChart3, big: false, show: isOwner, count: null, onSelect: () => setAdminSubTab('reports') },
+                    { key: 'log', label: 'Logboek', icon: History, big: false, show: isOwner, count: null, onSelect: () => setAdminSubTab('log') },
                     { key: 'staff', label: 'Personeel', icon: Users, big: false, show: isOwner, count: staffList.length, onSelect: () => { setAdminSubTab('staff'); fetchAdminStaff(); } },
                   ]).filter((tab) => tab.show).map((tab) => {
                     const active = adminSubTab === tab.key;
@@ -3457,6 +3525,23 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                       staff={staffList}
                       me={sessionRole === 'branch' ? currentPerson : ''}
                       onHelpAction={(orderId, body) => putOrder(orderId, body)}
+                    />
+                  </Suspense>
+                ) : adminSubTab === 'log' && isOwner ? (
+                  <Suspense fallback={lazyFallback}>
+                    <AdminLogPanel onRestored={fetchAdminOrders} />
+                  </Suspense>
+                ) : adminSubTab === 'reports' && isOwner ? (
+                  <Suspense fallback={lazyFallback}>
+                    <ReportsPanel orders={orders} branches={BRANCHES} />
+                  </Suspense>
+                ) : adminSubTab === 'customers' ? (
+                  <Suspense fallback={lazyFallback}>
+                    <CustomersPanel
+                      orders={orders}
+                      onOpenOrder={openOrder}
+                      onRepeatOrder={can('bon_maken') ? (order) => setRepeatingOrder(order) : undefined}
+                      me={sessionRole === 'branch' ? currentPerson : ''}
                     />
                   </Suspense>
                 ) : adminSubTab === 'files' ? (
@@ -4111,6 +4196,17 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                 🏷 Label printen
                               </button>
+                              <button type="button" onClick={() => printReadySlip(order)} className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-4 text-sm font-extrabold text-emerald-900 hover:bg-emerald-100 active:scale-[0.98]">
+                                ✅ Klaar bon printen
+                              </button>
+                              <button type="button" onClick={() => printWorkTicket(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
+                                🧾 Werkbon printen
+                              </button>
+                              {can('status_wijzigen') && (
+                                <button type="button" onClick={() => setReprintOrder(order)} className="min-h-[48px] rounded-xl border border-orange-300 bg-orange-50 px-4 text-sm font-extrabold text-orange-900 hover:bg-orange-100 active:scale-[0.98]">
+                                  ⚠ Herdruk / klacht
+                                </button>
+                              )}
                               {can('status_wijzigen') && ((order.status || 'Ingediend') === 'Verzonden' ? (
                                 <button type="button" onClick={() => reopenOrder(order)} className="ml-auto min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-700 hover:bg-slate-50 active:scale-[0.98]">
                                   ↺ Heropenen
@@ -4121,6 +4217,8 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                 </button>
                               ))}
                             </div>
+
+                            <ReprintList order={order} onRemove={isOwner ? (id) => { if (window.confirm('Deze registratie verwijderen?')) putOrder(order.id, { reprintRemove: id }); } : undefined} />
 
                             {messageOpen?.id === order.id && (
                               <MessagePanel
@@ -4238,6 +4336,11 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                         {order.order_type === 'opdrachtbon' && canManage && can('bon_aanpassen') && (
                                           <button type="button" onClick={() => setEditingOrder(order)} className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-700">
                                             Bon aanpassen
+                                          </button>
+                                        )}
+                                        {order.order_type === 'opdrachtbon' && can('bon_maken') && (
+                                          <button type="button" onClick={() => setRepeatingOrder(order)} title="Nieuwe bon met dezelfde klant, producten en bestanden" className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-50">
+                                            ↻ Herhaal order
                                           </button>
                                         )}
                                       </div>
