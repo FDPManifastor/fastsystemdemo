@@ -2,7 +2,9 @@
  * Deadlines en urgentie van opdrachten: kleur op de kaart, tegels bovenaan en sorteervolgorde.
  * Werkdagen = maandag t/m vrijdag.
  */
-import { currentStepIndex, isOffsetOrder, statusSteps, type AnyOrder } from './statuses';
+import { isOffsetOrder, offsetPlanned, type AnyOrder } from './statuses';
+
+export { offsetPlanned };
 
 /** Offset duurt 3-5 werkdagen; we rekenen met het slechtste geval. */
 export const OFFSET_WORKDAYS = 5;
@@ -73,13 +75,6 @@ export function offsetOrderBy(order: AnyOrder) {
   return due ? addWorkdays(due, -OFFSET_WORKDAYS) : null;
 }
 
-/** Is het offsetwerk al ingepland (stap "Offset ingepland" of verder)? */
-export function offsetPlanned(order: AnyOrder) {
-  const steps = statusSteps(order);
-  const planned = steps.findIndex((step: { code: string }) => step.code === 'Offset Ingepland');
-  return planned >= 0 && currentStepIndex(order) >= planned;
-}
-
 /** Sinds wanneer ligt de opdracht klaar (laatste keer op "Klaar voor Afhalen" gezet). */
 export function readySince(order: AnyOrder): Date | null {
   const history = Array.isArray(order.history) ? order.history : [];
@@ -141,15 +136,15 @@ export const URGENCY_RANK: Record<UrgencyLevel, number> = { rush: 0, late: 1, of
 
 /** Kleuren per niveau: kaartrand + achtergrond + label. Altijd met tekst erbij, niet alleen kleur. */
 export const URGENCY_STYLE: Record<UrgencyLevel, { card: string; pill: string }> = {
-  rush: { card: 'border-l-[12px] border-l-fuchsia-600 bg-fuchsia-50/60', pill: 'bg-fuchsia-600 text-white' },
-  late: { card: 'border-l-[12px] border-l-red-600 bg-red-50/70', pill: 'bg-red-600 text-white' },
-  offset: { card: 'border-l-[12px] border-l-red-600 bg-red-50/70', pill: 'bg-red-600 text-white' },
-  today: { card: 'border-l-[12px] border-l-orange-500 bg-orange-50/70', pill: 'bg-orange-500 text-white' },
-  soon: { card: 'border-l-[12px] border-l-yellow-400 bg-yellow-50/70', pill: 'bg-yellow-300 text-yellow-950' },
-  ok: { card: 'border-l-[12px] border-l-emerald-500 bg-white', pill: 'bg-emerald-100 text-emerald-900' },
-  none: { card: 'border-l-[12px] border-l-slate-300 bg-white', pill: 'bg-slate-100 text-slate-700' },
-  ready: { card: 'border-l-[12px] border-l-sky-500 bg-sky-50/60', pill: 'bg-sky-600 text-white' },
-  done: { card: 'border-l-[12px] border-l-slate-200 bg-slate-50', pill: 'bg-slate-200 text-slate-700' },
+  rush: { card: 'border-l-4 border-l-fuchsia-600 bg-white', pill: 'bg-fuchsia-600 text-white' },
+  late: { card: 'border-l-4 border-l-red-600 bg-white', pill: 'bg-red-600 text-white' },
+  offset: { card: 'border-l-4 border-l-red-600 bg-white', pill: 'bg-red-600 text-white' },
+  today: { card: 'border-l-4 border-l-orange-500 bg-white', pill: 'bg-orange-500 text-white' },
+  soon: { card: 'border-l-4 border-l-yellow-400 bg-white', pill: 'bg-yellow-300 text-yellow-950' },
+  ok: { card: 'border-l-4 border-l-emerald-500 bg-white', pill: 'bg-emerald-100 text-emerald-900' },
+  none: { card: 'border-l-4 border-l-slate-300 bg-white', pill: 'bg-slate-100 text-slate-700' },
+  ready: { card: 'border-l-4 border-l-sky-500 bg-white', pill: 'bg-sky-600 text-white' },
+  done: { card: 'border-l-4 border-l-slate-200 bg-white', pill: 'bg-slate-200 text-slate-700' },
 };
 
 /** Datumfilter. */

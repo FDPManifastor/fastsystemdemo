@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { currentStepIndex, orderLines, statusLabel, statusSteps, type AnyOrder } from '../utils/statuses';
+import { currentStepIndex, isOffsetOrder, offsetPlanned, orderLines, PRODUCTION_CODE, statusLabel, statusSteps, type AnyOrder } from '../utils/statuses';
 import { nextTodos } from '../utils/orderProgress';
 import { toIsoDay, addWorkdays, OFFSET_WORKDAYS } from '../utils/deadlines';
 
 type Act = (body: Record<string, unknown>) => Promise<boolean>;
 
-const btn = 'min-h-[44px] rounded-xl px-4 text-sm font-extrabold active:scale-[0.98] disabled:opacity-50';
+const btn = 'min-h-[40px] rounded-lg px-3 text-sm font-semibold active:scale-[0.98] disabled:opacity-50';
 
 /** "500× visitekaartjes, 2× poster A2" — kort. */
 export function orderSummary(order: AnyOrder, max = 2) {
@@ -43,7 +43,7 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
   const goTo = async (code: string) => {
     if (busy || !canEdit) return;
     if (code === 'Verzonden') { onComplete(); return; }
-    if (code === 'Offset Ingepland') {
+    if (code === PRODUCTION_CODE && isOffsetOrder(order) && !offsetPlanned(order)) {
       setRef(String(order.production?.ref || ''));
       setExpected(String(order.production?.expected || toIsoDay(addWorkdays(new Date(), OFFSET_WORKDAYS))));
       setOffsetForm(true);
@@ -54,30 +54,36 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
     await run({ status: code });
   };
 
+  const needsOffsetPlan = !done && currentStepIndex(order) === 2 && isOffsetOrder(order) && !offsetPlanned(order);
+
   return (
-    <div onClick={(event) => event.stopPropagation()} className="space-y-3 border-b border-slate-200 bg-white px-4 py-4">
-      {/* Wat het is + waar het staat + wat er nog moet */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-lg font-black leading-tight text-slate-950">
-            <span className={waiting ? 'text-rose-700' : ''}>{waiting ? '⏸ Wacht op klant' : statusLabel(status, order)}</span>
-            <span className="font-bold text-slate-400"> · </span>
-            <span className="font-bold text-slate-700">{orderSummary(order)}</span>
-          </p>
-          {todos.length > 0 && (
-            <p className="mt-1 text-sm font-bold text-slate-700">
-              <span className="mr-1 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">Nog doen</span>
-              {todos.join(' → ')}
-            </p>
-          )}
-          {order.production?.ref && (
-            <p className="mt-1 text-xs font-bold text-slate-500">
-              Productienummer {order.production.ref}{order.production.expected ? ` · verwacht gereed ${new Date(`${order.production.expected}T12:00:00`).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}
-            </p>
-          )}
-        </div>
+    <div onClick={(event) => event.stopPropagation()} className="space-y-2.5 border-b border-slate-200 bg-white px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {/* Stappenbalk: vijf stappen aan elkaar, huidige stap donker */}
+        <ol className="grid min-w-[20rem] flex-1 overflow-hidden rounded-lg border border-slate-300" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }} aria-label="Status van de opdracht">
+          {steps.map((step, stepIndex) => {
+            const isCurrent = stepIndex === index;
+            const isPast = stepIndex < index;
+            const tone = isCurrent
+              ? waiting ? 'bg-rose-600 text-white font-bold' : 'bg-slate-900 text-white font-bold'
+              : isPast ? 'bg-emerald-50 text-emerald-800 font-medium' : 'bg-white text-slate-500 font-medium';
+            return (
+              <li key={step.code} className={stepIndex > 0 ? 'border-l border-slate-200' : ''}>
+                <button
+                  type="button"
+                  disabled={!canEdit || busy || (isCurrent && !needsOffsetPlan)}
+                  onClick={() => goTo(step.code)}
+                  aria-current={isCurrent ? 'step' : undefined}
+                  className={`flex h-9 w-full items-center justify-center px-1 text-center text-xs leading-tight sm:text-sm ${tone} ${canEdit && !isCurrent ? 'hover:bg-slate-100' : ''}`}
+                >
+                  {isPast ? '✓ ' : ''}{step.label}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
         {canEdit && !done && (
-          <div className="flex flex-wrap gap-2">
+          <>
             {waiting ? (
               <button type="button" disabled={busy} onClick={() => run({ status: 'In Controle' })} className={`${btn} border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100`}>
                 ▶ Klant heeft gereageerd
@@ -87,40 +93,30 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
                 ⏸ Wacht op klant
               </button>
             )}
-            {next && !waiting && (
-              <button type="button" disabled={busy} onClick={() => goTo(next.code)} className="min-h-[56px] rounded-2xl bg-slate-900 px-6 text-base font-black text-white shadow-sm hover:bg-slate-700 active:scale-[0.98] disabled:opacity-50">
-                Volgende stap: {next.label} ▶
+            {needsOffsetPlan && (
+              <button type="button" disabled={busy} onClick={() => goTo(PRODUCTION_CODE)} className={`${btn} bg-indigo-700 text-white hover:bg-indigo-800`}>
+                Offset inplannen
               </button>
             )}
-          </div>
+            {next && !waiting && (
+              <button type="button" disabled={busy} onClick={() => goTo(next.code)} className={`${btn} bg-slate-900 font-bold text-white hover:bg-slate-700`}>
+                Naar {next.label.toLowerCase()} ▶
+              </button>
+            )}
+          </>
         )}
       </div>
 
-      {/* Stappenbalk: grote knoppen, huidige stap gekleurd */}
-      <div className="-mx-1 overflow-x-auto px-1 pb-1">
-      <ol className="grid min-w-[640px] gap-1.5" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }} aria-label="Status van de opdracht">
-        {steps.map((step, stepIndex) => {
-          const isCurrent = stepIndex === index;
-          const isPast = stepIndex < index;
-          const tone = isCurrent
-            ? waiting ? 'border-rose-600 bg-rose-600 text-white' : 'border-slate-900 bg-slate-900 text-white'
-            : isPast ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-white text-slate-500';
-          return (
-            <li key={step.code}>
-              <button
-                type="button"
-                disabled={!canEdit || busy || isCurrent}
-                onClick={() => goTo(step.code)}
-                aria-current={isCurrent ? 'step' : undefined}
-                className={`flex min-h-[52px] w-full items-center justify-center rounded-xl border-2 px-1 text-center text-[11px] font-extrabold leading-tight transition-all sm:text-xs ${tone} ${canEdit && !isCurrent ? 'hover:border-slate-500 active:scale-[0.97]' : ''} disabled:cursor-default`}
-              >
-                {isPast ? '✓ ' : ''}{step.label}
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-      </div>
+      {(todos.length > 0 || order.production?.ref) && (
+        <p className="text-xs text-slate-600">
+          {todos.length > 0 && <><span className="font-bold text-slate-800">Nog doen:</span> {todos.join(' → ')}</>}
+          {order.production?.ref && (
+            <span className="text-slate-500">
+              {todos.length > 0 ? ' · ' : ''}Productienummer {order.production.ref}{order.production.expected ? ` · verwacht gereed ${new Date(`${order.production.expected}T12:00:00`).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}
+            </span>
+          )}
+        </p>
+      )}
 
       {offsetForm && (
         <div className="grid gap-2 rounded-xl border border-indigo-200 bg-indigo-50 p-3 sm:grid-cols-[1fr_auto_auto] sm:items-end">
@@ -133,8 +129,8 @@ export function OrderStatusBar({ order, canEdit, act, onComplete, onAskCustomer 
             <input type="date" value={expected} onChange={(event) => setExpected(event.target.value)} className="mt-1 block rounded-lg border border-indigo-200 bg-white px-3 py-2 text-sm" />
           </label>
           <div className="flex gap-2">
-            <button type="button" disabled={busy} onClick={async () => { if (await run({ status: 'Offset Ingepland', production: { ref, expected } })) setOffsetForm(false); }} className={`${btn} bg-indigo-700 text-white hover:bg-indigo-800`}>
-              Offset ingepland
+            <button type="button" disabled={busy} onClick={async () => { if (await run({ status: PRODUCTION_CODE, production: { ref, expected } })) setOffsetForm(false); }} className={`${btn} bg-indigo-700 text-white hover:bg-indigo-800`}>
+              Ingepland, naar in productie
             </button>
             <button type="button" onClick={() => setOffsetForm(false)} className={`${btn} border border-slate-300 bg-white text-slate-700`}>Annuleren</button>
           </div>

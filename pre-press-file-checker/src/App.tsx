@@ -49,8 +49,8 @@ import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
 import { CustomerFilesBox, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressMini, ProgressPanel, WhoBadge, WorkTaskBox } from './components/OrderExtras';
 import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
-import { customerStatusLabel, isOffsetOrder, statusLabel } from './utils/statuses';
-import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_RANK, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
+import { currentStepIndex, customerStatusLabel, isOffsetOrder, statusLabel, statusSteps } from './utils/statuses';
+import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
 const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspace'));
 import { saveOrderToComputer } from './utils/saveOrderFolder';
 import { BRANCH_DETAILS } from './utils/branches';
@@ -325,7 +325,6 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
   };
   type OrderView = 'lopend' | 'actie' | 'klaar' | 'onbetaald' | 'afgerond' | 'alle' | 'nieuw' | 'spoed' | 'offset' | 'vandaag' | 'telaat' | 'wachtklant';
   const [orderView, setOrderView] = useState<OrderView>('lopend');
-  const [nameFilter, setNameFilter] = useState('');
   const [dateField, setDateField] = useState<DateField>('levering');
   const [datePreset, setDatePreset] = useState<DatePreset>('alle');
   const [dateFrom, setDateFrom] = useState('');
@@ -371,7 +370,6 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
     if (view === 'wachtklant') return status === 'Actie Vereist';
     return false;
   };
-  const orderUrgency = (o: any) => URGENCY_RANK[urgencyOf(o).level];
   const [sessionPerms, setSessionPerms] = useState<string[]>([]);
   const [sessionStaffName, setSessionStaffName] = useState('');
   const [loginStaffId, setLoginStaffId] = useState('');
@@ -3749,158 +3747,100 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                 ) : adminSubTab === 'orders' ? (
                   /* ORIGINAL ORDERS LISTING WORKSPACE VIEW */
                   <>
-                    {/* Filter and search bar controls */}
-                    <div className="bg-white p-4 border border-slate-200/80 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 shadow-3xs">
-                  <div className="relative w-full md:w-80">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                    <input
-                      type="text"
-                      placeholder="Zoek op naam, e-mail of order ID..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-hidden focus:ring-1 focus:ring-blue-500 focus:bg-white"
-                    />
-                  </div>
-
-                  <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto select-none">
-                    <span className="text-xs text-slate-400 flex items-center gap-1 mr-1 shrink-0 font-bold font-sans">
-                      <Filter className="w-3 h-3" /> Filter:
-                    </span>
-                    {['All', 'Flyer', 'Poster', 'Sticker', 'Visitekaart', 'Custom'].map((cat) => (
-                      <button
-                        key={cat}
-                        onClick={() => setAdminCategoryFilter(cat)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-all ${
-                          adminCategoryFilter === cat
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/60'
-                        }`}
-                      >
-                        {cat === 'All' ? 'Alle Producten' : cat === 'Visitekaart' ? 'Visitekaarten' : cat}
-                      </button>
-                    ))}
-
-                    {isOwner && (
-                      <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Filter op filiaal" className="ml-1 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700">
-                        <option value="Alle">Alle filialen</option>
-                        {BRANCHES.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
-                      </select>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={fetchAdminOrders}
-                      disabled={isLoadingOrders}
-                      className="p-1.5 ml-1 bg-slate-50 hover:bg-slate-150 border border-slate-200 rounded-lg shrink-0 transition-all cursor-pointer text-slate-600"
-                      title="Herladen"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingOrders ? 'animate-spin' : ''}`} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Naam- en datumfilter */}
-                <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 font-sans shadow-3xs">
-                  <label className="min-w-[12rem] flex-1 text-xs font-extrabold text-slate-600">
-                    Klantnaam
-                    <input
-                      type="text"
-                      list="fd-klantnamen"
-                      value={nameFilter}
-                      onChange={(e) => setNameFilter(e.target.value)}
-                      placeholder="Typ een naam…"
-                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-slate-400"
-                    />
-                    <datalist id="fd-klantnamen">
-                      {Array.from(new Set<string>(orders.map((o) => String(o.clientName || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'nl')).slice(0, 300).map((name) => <option key={name} value={name} />)}
-                    </datalist>
-                  </label>
-                  <label className="text-xs font-extrabold text-slate-600">
-                    Datum van
-                    <select value={dateField} onChange={(e) => { setDateField(e.target.value as DateField); if (e.target.value === 'besteld' && datePreset === 'telaat') setDatePreset('alle'); }} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800">
-                      <option value="levering">Leverdatum</option>
-                      <option value="besteld">Besteldatum</option>
-                    </select>
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {([
-                      ['alle', 'Alle data'],
-                      ['vandaag', 'Vandaag'],
-                      ['morgen', 'Morgen'],
-                      ['week', 'Deze week'],
-                      ...(dateField === 'levering' ? [['telaat', 'Te laat']] : []),
-                      ['periode', 'Periode…'],
-                    ] as Array<[DatePreset, string]>).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setDatePreset(key)}
-                        className={`min-h-[44px] rounded-xl border px-3 text-sm font-extrabold active:scale-[0.98] ${datePreset === key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {datePreset === 'periode' && (
-                    <div className="flex items-end gap-2">
-                      <label className="text-xs font-extrabold text-slate-600">Van<input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 px-2 text-sm" /></label>
-                      <label className="text-xs font-extrabold text-slate-600">Tot en met<input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 px-2 text-sm" /></label>
+                    {/* Eén filterbalk: zoeken, datum, soort product en de lijsten */}
+                    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 font-sans">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative min-w-[14rem] flex-1">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            aria-label="Zoek op klantnaam, e-mail of ordernummer"
+                            placeholder="Zoek op klantnaam, e-mail of ordernummer"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-slate-400"
+                          />
+                        </div>
+                        <select value={dateField} onChange={(e) => { setDateField(e.target.value as DateField); if (e.target.value === 'besteld' && datePreset === 'telaat') setDatePreset('alle'); }} aria-label="Welke datum" className="h-10 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800">
+                          <option value="levering">Leverdatum</option>
+                          <option value="besteld">Besteldatum</option>
+                        </select>
+                        <select value={datePreset} onChange={(e) => setDatePreset(e.target.value as DatePreset)} aria-label="Datumfilter" className={`h-10 rounded-lg border px-2 text-sm font-semibold ${datePreset === 'alle' ? 'border-slate-200 bg-white text-slate-800' : 'border-slate-900 bg-slate-900 text-white'}`}>
+                          <option value="alle">Alle data</option>
+                          <option value="vandaag">Vandaag</option>
+                          <option value="morgen">Morgen</option>
+                          <option value="week">Deze week</option>
+                          {dateField === 'levering' && <option value="telaat">Te laat</option>}
+                          <option value="periode">Periode…</option>
+                        </select>
+                        {datePreset === 'periode' && (
+                          <>
+                            <input type="date" aria-label="Van" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="h-10 rounded-lg border border-slate-200 px-2 text-sm" />
+                            <input type="date" aria-label="Tot en met" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="h-10 rounded-lg border border-slate-200 px-2 text-sm" />
+                          </>
+                        )}
+                        {(() => {
+                          const lateCount = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, 'telaat')).length;
+                          if (!lateCount || datePreset === 'telaat') return null;
+                          return (
+                            <button type="button" onClick={() => { setDateField('levering'); setDatePreset('telaat'); setOrderView('lopend'); }} className="h-10 rounded-lg bg-red-600 px-3 text-sm font-bold text-white hover:bg-red-700">
+                              {lateCount} te laat
+                            </button>
+                          );
+                        })()}
+                        <select value={adminCategoryFilter} onChange={(e) => setAdminCategoryFilter(e.target.value)} aria-label="Soort product" className="h-10 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800">
+                          {['All', 'Flyer', 'Poster', 'Sticker', 'Visitekaart', 'Custom'].map((cat) => (
+                            <option key={cat} value={cat}>{cat === 'All' ? 'Alle producten' : cat === 'Visitekaart' ? 'Visitekaarten' : cat}</option>
+                          ))}
+                        </select>
+                        {isOwner && (
+                          <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Filter op filiaal" className="h-10 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800">
+                            <option value="Alle">Alle filialen</option>
+                            {BRANCHES.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
+                          </select>
+                        )}
+                        {(searchQuery || datePreset !== 'alle' || adminCategoryFilter !== 'All' || orderView !== 'lopend') && (
+                          <button type="button" onClick={() => { setSearchQuery(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); setAdminCategoryFilter('All'); setOrderView('lopend'); }} className="h-10 px-2 text-sm font-semibold text-slate-500 underline hover:text-slate-900">
+                            Filters wissen
+                          </button>
+                        )}
+                        <button type="button" onClick={fetchAdminOrders} disabled={isLoadingOrders} aria-label="Herladen" title="Herladen" className="ml-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+                          <RefreshCw className={`h-4 w-4 ${isLoadingOrders ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 select-none">
+                        {([
+                          ['lopend', 'Lopend', 'bg-slate-100 text-slate-600'],
+                          ['nieuw', 'Nieuw', 'bg-sky-600 text-white'],
+                          ['spoed', 'Ultraspoed', 'bg-fuchsia-600 text-white'],
+                          ['offset', 'Offset inplannen', 'bg-red-600 text-white'],
+                          ['wachtklant', 'Wacht op klant', 'bg-rose-600 text-white'],
+                          ['klaar', 'Ligt klaar', 'bg-sky-600 text-white'],
+                          ['onbetaald', 'Onbetaald', 'bg-slate-100 text-slate-600'],
+                          ['afgerond', 'Afgerond', 'bg-slate-100 text-slate-600'],
+                          ['alle', 'Alles', 'bg-slate-100 text-slate-600'],
+                        ] as Array<[OrderView, string, string]>).map(([key, label, tone]) => {
+                          const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, key)).length;
+                          const active = orderView === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setOrderView(key)}
+                              aria-pressed={active}
+                              className={`flex h-9 items-center gap-2 rounded-lg border px-3 text-sm font-semibold transition-colors ${active ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
+                            >
+                              {label}
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${active ? 'bg-white/20 text-white' : count > 0 ? tone : 'bg-slate-100 text-slate-400'}`}>{count}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
-                  {(nameFilter || datePreset !== 'alle') && (
-                    <button type="button" onClick={() => { setNameFilter(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); }} className="min-h-[44px] rounded-xl px-3 text-sm font-bold text-slate-500 underline hover:text-slate-900">
-                      Filters wissen
-                    </button>
-                  )}
-                </div>
 
-                {/* Tegels: wat moet er nu gebeuren */}
-                <div className="grid grid-cols-2 gap-2 select-none font-sans sm:grid-cols-4 xl:grid-cols-7">
-                  {([
-                    ['nieuw', '🆕', 'Nieuw binnen', 'border-sky-300 bg-sky-50 text-sky-950'],
-                    ['spoed', '⚡', 'Ultraspoed', 'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-950'],
-                    ['offset', '🖨', 'Offset inplannen', 'border-red-300 bg-red-50 text-red-950'],
-                    ['vandaag', '⏰', 'Vandaag klaar', 'border-orange-300 bg-orange-50 text-orange-950'],
-                    ['telaat', '🔴', 'Te laat', 'border-red-300 bg-red-50 text-red-950'],
-                    ['wachtklant', '⏸', 'Wacht op klant', 'border-rose-300 bg-rose-50 text-rose-950'],
-                    ['klaar', '📦', 'Ligt klaar', 'border-sky-300 bg-sky-50 text-sky-950'],
-                  ] as Array<[OrderView, string, string, string]>).map(([key, icon, label, tone]) => {
-                    const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, key)).length;
-                    const active = orderView === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setOrderView(active ? 'lopend' : key)}
-                        aria-pressed={active}
-                        className={`flex min-h-[76px] flex-col items-start justify-between rounded-2xl border-2 p-3 text-left transition-all active:scale-[0.98] ${active ? 'border-slate-900 bg-slate-900 text-white shadow-md' : count > 0 ? tone : 'border-slate-200 bg-white text-slate-400'}`}
-                      >
-                        <span className="text-sm font-extrabold">{icon} {label}</span>
-                        <span className="font-mono text-3xl font-black leading-none">{count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Lijsten */}
-                <div className="flex flex-wrap gap-2 select-none font-sans">
-                  {([
-                    ['lopend', 'Lopend'],
-                    ['actie', 'Actie nodig'],
-                    ['onbetaald', 'Onbetaald'],
-                    ['afgerond', 'Afgerond'],
-                    ['alle', 'Alles'],
-                  ] as Array<[OrderView, string]>).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setOrderView(key)}
-                      className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold transition-all active:scale-[0.98] ${orderView === key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-                    >
-                      {label} <span className={`ml-1 rounded-full px-2 py-0.5 font-mono text-xs ${orderView === key ? 'bg-white/20' : 'bg-slate-100 text-slate-600'}`}>{orders.filter((o) => matchesOrderView(o, key)).length}</span>
-                    </button>
-                  ))}
-                </div>
+                    <p className="flex flex-wrap items-baseline justify-between gap-2 px-1 font-sans text-xs text-slate-500">
+                      <span>Gesorteerd op besteldatum, nieuwste bovenaan</span>
+                    </p>
 
                 {/* Order Cards Flow */}
                 {isLoadingOrders ? (
@@ -3917,7 +3857,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     {orders
                       .filter((o) => {
                         const sq = searchQuery.toLowerCase();
@@ -3935,22 +3875,14 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                           (o.selectedProductCategory?.toLowerCase() === adminCategoryFilter.toLowerCase());
 
                         const matchesBranch = branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter;
-                        const nq = nameFilter.trim().toLowerCase();
-                        const matchesName = !nq || String(o.clientName || '').toLowerCase().includes(nq) || String(o.contact_person || '').toLowerCase().includes(nq);
                         const matchesDate = matchesDateFilter(o, dateField, datePreset, dateFrom, dateTo);
 
-                        return matchesSearch && matchesCategory && matchesBranch && matchesName && matchesDate && (sq || nq ? true : matchesOrderView(o, orderView));
+                        return matchesSearch && matchesCategory && matchesBranch && matchesDate && (sq ? true : matchesOrderView(o, orderView));
                       })
-                      .sort((a, b) => orderUrgency(a) - orderUrgency(b) || String(a.delivery_date || '9999').localeCompare(String(b.delivery_date || '9999')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+                      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
                       .map((order) => {
                         const createDate = new Date(order.createdAt || Date.now());
-                        const formattedDate = createDate.toLocaleDateString('nl-NL', {
-                          day: 'numeric',
-                          month: 'long',
-                          year: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit'
-                        });
+                        const formattedDate = createDate.toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
                         let ticketLines: {
                           description: string;
                           quantity: number;
@@ -3979,13 +3911,19 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                         const isOrderExpanded = expandedOrderIds.has(order.id);
                         const urgency = urgencyOf(order);
                         const urgencyStyle = URGENCY_STYLE[urgency.level];
-                        const showNewBadge = isNewOrder(order) && !seenOrders.has(order.id);
                         const orderIsDone = (order.status || 'Ingediend') === 'Verzonden';
+                        const cardSides = order.order_type === 'opdrachtbon'
+                          ? (ticketLines.some((line) => line.printSides === 'double') ? 'double' : ticketLines.some((line) => line.printSides === 'single') ? 'single' : '')
+                          : (order.printSides || '');
+                        const cardStep = currentStepIndex(order);
+                        const cardStatus = (order.status || 'Ingediend') === 'Actie Vereist'
+                          ? { label: 'Wacht op klant', tone: 'bg-rose-600 text-white' }
+                          : { label: statusSteps(order)[cardStep].label, tone: ['bg-sky-700 text-white', 'bg-slate-900 text-white', 'bg-indigo-100 text-indigo-950', 'bg-emerald-700 text-white', 'bg-slate-200 text-slate-700'][cardStep] };
 
                         return (
                           <div
                             key={order.id}
-                            className={`border border-slate-200 ${urgencyStyle.card} rounded-2xl shadow-sm overflow-hidden hover:shadow-md transition-all`}
+                            className={`border border-slate-200 ${urgencyStyle.card} rounded-xl overflow-hidden`}
                           >
                             {/* Order Header banner */}
                             <div
@@ -4013,67 +3951,48 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                   });
                                 }
                               }}
-                              className="border-b border-slate-100 px-4 py-3 flex items-center justify-between flex-wrap gap-3 cursor-pointer hover:bg-white/60 select-none"
+                              className={`flex cursor-pointer select-none flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 hover:bg-slate-50 ${isOrderExpanded ? 'border-b border-slate-200' : ''}`}
                             >
-                              <div className="flex min-w-0 items-center gap-3">
-                                <span className="shrink-0 font-black text-xs tracking-wide text-white font-mono bg-brand-red px-2.5 py-1 rounded-md">
-                                  {order.id}
-                                </span>
-                                <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-700">
-                                  {order.branch || 'Amsterdam'}
-                                  {sessionRole === 'branch' && (order.branch || 'Amsterdam') !== sessionBranch ? ' · gedeeld' : ''}
+                              <div className="min-w-0 flex-1 basis-72">
+                                <h4 className="truncate text-base font-bold leading-snug text-slate-950">{order.clientName || 'Klant onbekend'}</h4>
+                                <p className="truncate text-sm font-medium leading-snug text-slate-800">
+                                  {order.order_type === 'opdrachtbon' && ticketLines.length
+                                    ? ticketLines.map((line) => `${line.quantity}× ${line.description}`).join(', ')
+                                    : `${order.clientQuantity || 100}× ${order.selectedProductName || order.selectedProductCategory || 'Product niet opgegeven'}`}
+                                  {cardSides ? <span className="text-slate-500">{cardSides === 'double' ? ' · dubbelzijdig' : ' · enkelzijdig'}</span> : null}
+                                </p>
+                                <p className="truncate text-xs leading-snug text-slate-500">
+                                  {order.order_number || order.id} · {order.branch || 'Amsterdam'}
+                                  {sessionRole === 'branch' && (order.branch || 'Amsterdam') !== sessionBranch ? ' (gedeeld)' : ''}
                                   {Array.isArray(order.sharedWith) && order.sharedWith.length > 0 ? ` → ${order.sharedWith.join(', ')}` : ''}
-                                </span>
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className={`rounded-lg px-2.5 py-1 text-sm font-black ${urgencyStyle.pill}`}>{urgency.label}</span>
-                                    {urgency.detail && <span className="text-xs font-bold text-slate-600">{urgency.detail}</span>}
-                                    {showNewBadge && <span className="rounded-lg bg-sky-600 px-2 py-1 text-xs font-black text-white">● NIEUW</span>}
-                                    {order.rush && urgency.level !== 'rush' && urgency.level !== 'late' && !orderIsDone && <span className="rounded-lg bg-fuchsia-600 px-2 py-1 text-xs font-black text-white">⚡ ULTRASPOED</span>}
-                                    {isOffsetOrder(order) && <span className="rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-1 text-xs font-black text-indigo-900">OFFSET</span>}
-                                  </div>
-                                  <h4 className="truncate text-xl font-black leading-tight text-slate-950 sm:text-2xl">{order.clientName || 'Klant onbekend'}</h4>
-                                  <p className="text-base font-bold leading-snug text-slate-800">
-                                    {order.order_type === 'opdrachtbon' && ticketLines.length
-                                      ? ticketLines.map((line) => `${line.quantity}× ${line.description}`).join(', ')
-                                      : `${order.clientQuantity || 100}× ${order.selectedProductName || order.selectedProductCategory || 'Product niet opgegeven'}`}
-                                  </p>
-                                  <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 font-mono">
-                                    <Clock className="w-3 h-3 text-slate-400" />
-                                    {formattedDate}
-                                  </span>
-                                  <ProgressMini order={order} />
-                                </div>
+                                  {' · besteld '}{formattedDate}
+                                  {urgency.detail && !orderIsDone ? ` · ${urgency.detail}` : ''}
+                                </p>
                               </div>
 
-                              <div className="flex items-center gap-2">
-                                {(() => {
-                                  const sides = order.order_type === 'opdrachtbon'
-                                    ? (ticketLines.some((line) => line.printSides === 'double') ? 'double' : ticketLines.some((line) => line.printSides === 'single') ? 'single' : '')
-                                    : (order.printSides || '');
-                                  if (!sides) return null;
-                                  return (
-                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${sides === 'double' ? 'bg-rose-50 text-rose-800 border-rose-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-                                      {sides === 'double' ? '↕ DUBBELZIJDIG' : '↑ ENKELZIJDIG'}
-                                    </span>
-                                  );
-                                })()}
-
-                                <span className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-bold text-brand-red">
-                                  {isOrderExpanded ? 'Inklappen' : 'Alles bekijken'}
-                                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isOrderExpanded ? 'rotate-180' : ''}`} />
+                              <div className="flex flex-wrap items-center gap-2">
+                                {order.rush && urgency.level !== 'rush' && urgency.level !== 'late' && !orderIsDone && <span className="rounded-md bg-fuchsia-600 px-2 py-0.5 text-xs font-bold text-white">⚡ Ultraspoed</span>}
+                                {isOffsetOrder(order) && urgency.level !== 'offset' && <span className="rounded-md border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-900">Offset</span>}
+                                {!orderIsDone && <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${urgencyStyle.pill}`}>{urgency.label}</span>}
+                                <span className="hidden lg:block"><ProgressMini order={order} compact /></span>
+                                <span className={`min-w-[7rem] rounded-lg px-3 py-1.5 text-center text-sm font-bold ${cardStatus.tone}`}>{cardStatus.label}</span>
+                                <span className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500" aria-hidden="true">
+                                  <ChevronDown className={`h-4 w-4 transition-transform ${isOrderExpanded ? 'rotate-180' : ''}`} />
                                 </span>
-
                                 {isOwner && <button
                                   type="button"
                                   onClick={(event) => { event.stopPropagation(); handleDeleteOrder(order.id); }}
-                                  className="p-1.5 bg-white border border-slate-200 hover:bg-rose-50 hover:border-rose-200 text-slate-500 hover:text-brand-red rounded-lg transition-colors cursor-pointer"
-                                  title="Bestelling Verwijderen"
+                                  className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-brand-red"
+                                  title="Bestelling verwijderen"
+                                  aria-label="Bestelling verwijderen"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="h-4 w-4" />
                                 </button>}
                               </div>
                             </div>
+
+                            {isOrderExpanded && (
+                              <div id={`order-details-${order.id}`}>
 
                             {/* Grote statusbalk: wat het is, waar het staat, wat er nog moet */}
                             <OrderStatusBar order={order} canEdit={can('status_wijzigen')} act={(body) => { markSeen(order.id); return putOrder(order.id, body); }} onComplete={() => completeOrder(order)} onAskCustomer={() => setMessageOpen({ id: order.id, mode: 'klant' })} />
@@ -4081,15 +4000,15 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                             {/* Wat moet er gebeuren + knop Gedaan (los van Opdracht afgerond) */}
                             <WorkTaskBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen') && (order.status || 'Ingediend') !== 'Verzonden'} act={(body) => putOrder(order.id, body)} />
 
-                            {/* Snelle acties: groot en met één tik */}
-                            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3 font-sans">
+                            {/* Snelle acties */}
+                            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 font-sans">
                               <WhoBadge order={order} me={sessionRole === 'branch' ? currentPerson : ''} canAssign={can('status_wijzigen')} onAssign={(name) => handleAssignStaff(order.id, name)} staff={staffList.filter((m) => !m.branch || m.branch === (order.branch || 'Amsterdam')).map((m) => String(m.name))} />
                               {can('status_wijzigen') && (
                                 <>
-                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'klant' ? null : { id: order.id, mode: 'klant' })} className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'klant' ? 'border-sky-700 bg-sky-700 text-white' : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'}`}>
+                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'klant' ? null : { id: order.id, mode: 'klant' })} className={`min-h-[40px] rounded-lg border px-3 text-sm font-semibold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'klant' ? 'border-sky-700 bg-sky-700 text-white' : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'}`}>
                                     💬 Bericht aan klant
                                   </button>
-                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'intern' ? null : { id: order.id, mode: 'intern' })} className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'intern' ? 'border-amber-600 bg-amber-600 text-white' : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}>
+                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'intern' ? null : { id: order.id, mode: 'intern' })} className={`min-h-[40px] rounded-lg border px-3 text-sm font-semibold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'intern' ? 'border-amber-600 bg-amber-600 text-white' : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}>
                                     🔒 Interne notitie
                                   </button>
                                 </>
@@ -4098,25 +4017,25 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                 <button
                                   type="button"
                                   onClick={() => markReadyAndMail(order)}
-                                  className="min-h-[48px] rounded-xl bg-emerald-700 px-4 text-sm font-extrabold text-white hover:bg-emerald-800 active:scale-[0.98]"
+                                  className="min-h-[40px] rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800 active:scale-[0.98]"
                                 >
                                   ✉ Klaar + klant mailen
                                 </button>
                               )}
                               {can('status_wijzigen') && (
-                                <button type="button" onClick={() => logCustomerCall(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
+                                <button type="button" onClick={() => logCustomerCall(order)} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                   📞 Klant gebeld
                                 </button>
                               )}
-                              <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
+                              <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
                                 🏷 Label printen
                               </button>
                               {can('status_wijzigen') && ((order.status || 'Ingediend') === 'Verzonden' ? (
-                                <button type="button" onClick={() => reopenOrder(order)} className="ml-auto min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-700 hover:bg-slate-50 active:scale-[0.98]">
+                                <button type="button" onClick={() => reopenOrder(order)} className="ml-auto min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 active:scale-[0.98]">
                                   ↺ Heropenen
                                 </button>
                               ) : (
-                                <button type="button" onClick={() => completeOrder(order)} className="ml-auto min-h-[48px] rounded-xl bg-emerald-600 px-5 text-sm font-black text-white shadow-sm hover:bg-emerald-700 active:scale-[0.98]">
+                                <button type="button" onClick={() => completeOrder(order)} className="ml-auto min-h-[40px] rounded-lg bg-emerald-600 px-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-[0.98]">
                                   ✔ Opdracht afgerond
                                 </button>
                               ))}
@@ -4133,14 +4052,12 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               />
                             )}
 
-                            {isOrderExpanded && (
-                              <div id={`order-details-${order.id}`}>
-                            <div className="grid gap-4 border-b border-slate-100 bg-slate-50/40 p-6 pb-5 lg:grid-cols-2">
+                            <div className="grid gap-4 border-b border-slate-100 bg-slate-50/40 p-4 lg:grid-cols-2">
                               <ProgressPanel order={order} />
                               <HelpRequestBox order={order} staff={staffList} me={sessionRole === 'branch' ? currentPerson : ''} isAdmin={isOwner} canAsk={can('status_wijzigen') && (isOwner || Boolean(currentPerson))} act={(body) => putOrder(order.id, body)} />
                             </div>
                             {/* Order Details Grid layout */}
-                            <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                            <div className="p-4 grid grid-cols-1 lg:grid-cols-12 gap-5">
                               {/* Left Info Column: Client Info */}
                               <div className="lg:col-span-4 space-y-4 border-r border-slate-100 pr-0 lg:pr-6">
                                 <h5 className="text-xs font-extrabold uppercase tracking-widest text-slate-400 font-sans flex items-center gap-1.5">
