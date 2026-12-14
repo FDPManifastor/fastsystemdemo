@@ -20,8 +20,10 @@ import {
 } from './ticket/TicketTools';
 import { TshirtApplied, TshirtCalculatorPanel } from './tshirt/TshirtCalculatorPanel';
 import { CustomApplied, CustomKind, CustomProductMenu, CustomProductPanel } from './ticket/CustomProductPanel';
+import type { SnijlijnApplied } from './snijlijn/SnijlijnMaker';
 import type { TshirtTicketResult } from './tshirt/TshirtDesigner';
 
+const SnijlijnMaker = lazy(() => import('./snijlijn/SnijlijnMaker'));
 const TshirtDesigner = lazy(() => import('./tshirt/TshirtDesigner'));
 
 interface TicketStaff {
@@ -427,6 +429,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   const [customPanel, setCustomPanel] = useState<{ index: number; kind: CustomKind } | null>(null);
   /** Regel waarvoor de T-shirtontwerper open staat. */
   const [tshirtDesignerIndex, setTshirtDesignerIndex] = useState<number | null>(null);
+  const [snijlijnIndex, setSnijlijnIndex] = useState<number | null>(null);
   const [prepressIndex, setPrepressIndex] = useState<number | null>(null);
   const [uploadStates, setUploadStates] = useState<Record<number, 'uploading' | 'done' | 'error'>>({});
   const [receivedFiles, setReceivedFiles] = useState<Record<string, TicketFileStatus[]>>({});
@@ -507,7 +510,36 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       setTshirtDesignerIndex(index);
       return;
     }
+    if (kind === 'cutsticker') {
+      setCustomPanel(null);
+      setSnijlijnIndex(index);
+      return;
+    }
     setCustomPanel({ index, kind });
+  };
+
+  /** Resultaat van de Snijlijn-maker in de regel zetten: prijs, productiebestand (met CutContour) als hoofdbestand. */
+  const applySnijlijn = (lineIndex: number, result: SnijlijnApplied) => {
+    updateLine(lineIndex, {
+      description: result.description,
+      productId: '',
+      category: 'Sticker',
+      width: String(result.widthMm),
+      height: String(result.heightMm),
+      printSides: 'single',
+      quantity: String(result.quantity),
+      price: (result.total / result.quantity).toFixed(2).replace('.', ','),
+      vatIncluded: true,
+      fixedTotal: result.total,
+      sku: '',
+      priceSource: result.source,
+      file: result.productionFile,
+      originalFile: result.productionFile,
+      prepressBleed: undefined,
+      prepressNote: 'Snijlijn-maker: printbestand met CutContour',
+      extraFiles: [result.originalFile, result.previewFile].filter((f): f is File => Boolean(f)),
+    });
+    setSnijlijnIndex(null);
   };
 
   /** Ontwerp uit de T-shirtontwerper in de regel zetten: prijs, proefbeeld als hoofdbestand en de losse opdrukken. */
@@ -1906,6 +1938,13 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
             onQuickCalculator={() => { setCustomPanel({ index: tshirtDesignerIndex, kind: 'tshirt' }); setTshirtDesignerIndex(null); }}
           />
         </Suspense>
+      )}
+      {snijlijnIndex !== null && lines[snijlijnIndex] && (
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-50 p-4 sm:p-6">
+          <Suspense fallback={<div className="p-6 text-center text-sm font-bold text-slate-600">Snijlijn-maker laden…</div>}>
+            <SnijlijnMaker onBack={() => setSnijlijnIndex(null)} onApply={(result) => applySnijlijn(snijlijnIndex, result)} />
+          </Suspense>
+        </div>
       )}
       {prepressIndex !== null && lines[prepressIndex]?.file && (
         <TicketPrepressModal
