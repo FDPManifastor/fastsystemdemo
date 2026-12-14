@@ -8,7 +8,8 @@ import { withOrderNotifications } from "./orderNotifications";
 import { setupPortalAnalytics } from "./portalAnalytics";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
-import { KNOWN_STATUSES, customerStatusText } from "./src/utils/statuses";
+import { KNOWN_STATUSES, customerStatusText, statusLabel } from "./src/utils/statuses";
+import { FINISH_CHECKLIST, FINISH_STATUSES, REPRINT_CAUSES } from "./src/utils/production";
 import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
 
 const PORT = Number(process.env.PORT || 3000);
@@ -178,6 +179,51 @@ async function resolveActor(info: SessionInfo, actingAs: unknown): Promise<strin
   }
   return actorName(info);
 }
+/* ---------- Wijzigingslog ---------- */
+
+/** Velden waarvan elke wijziging in het wijzigingslog komt (oude en nieuwe waarde). */
+const AUDIT_FIELDS: Array<[string, string]> = [
+  ["clientName", "Klant"], ["contact_person", "Contactpersoon"], ["clientEmail", "E-mail"], ["clientPhone", "Telefoon"],
+  ["client_address", "Adres"], ["client_postcode_city", "Postcode/plaats"], ["branch", "Filiaal"], ["assignedStaff", "Medewerker"],
+  ["status", "Status"], ["order_status", "Bonstatus"], ["delivery_date", "Leverdatum"], ["rush", "Ultraspoed"],
+  ["subtotal", "Subtotaal"], ["grand_total", "Totaal"], ["prepayment", "Aanbetaling"], ["remaining", "Nog te betalen"], ["payment_status", "Betaalstatus"],
+];
+
+function productSummary(order: Order) {
+  try {
+    const lines = JSON.parse(String(order.products_json || "[]"));
+    return Array.isArray(lines) ? lines.map((line: any) => `${line.quantity}x ${line.description} à ${line.unitPrice}${line.fixedTotal != null ? ` (totaal ${line.fixedTotal})` : ""}`).join("; ") : "";
+  } catch {
+    return "";
+  }
+}
+
+function auditDiff(before: Order, after: Order) {
+  const show = (value: unknown) => (value === undefined || value === null || value === "" ? "" : typeof value === "boolean" ? (value ? "ja" : "nee") : String(value));
+  const changes: Array<{ field: string; from: string; to: string }> = [];
+  for (const [key, label] of AUDIT_FIELDS) {
+    const label_ = (value: unknown, order: Order) => (key === "status" && value ? statusLabel(String(value), order) : show(value));
+    const from = label_(before[key], before);
+    const to = label_(after[key], after);
+    if (from !== to) changes.push({ field: label, from, to });
+  }
+  const fromProducts = productSummary(before);
+  const toProducts = productSummary(after);
+  if (fromProducts !== toProducts) changes.push({ field: "Producten", from: fromProducts, to: toProducts });
+  return changes;
+}
+
+const orderRef = (order: Order) => ({ orderNumber: order.order_number || "", client: order.clientName || "", total: Number(order.grand_total) || 0 });
+
+async function audit(actor: string, action: string, orderId: string | undefined, details: Record<string, unknown> = {}) {
+  try {
+    await storage.addAudit({ actor, action, orderId, details });
+  } catch (error) {
+    // Het log mag een wijziging nooit tegenhouden.
+    console.error("[audit] Kon niet vastleggen:", (error as Error).message);
+  }
+}
+
 const denyPerm = (res: express.Response) => res.status(403).json({ error: "U heeft hier geen rechten voor. Vraag de beheerder." });
 const parsePerms = (raw: string | null): StaffPermission[] => {
   // Nog niets ingesteld: standaard alle backoffice-rechten (opdrachtbon + opdrachten). De beheerder vinkt af wat niet mag.
@@ -297,8 +343,17 @@ async function startServer() {
     "backFileName",
   ];
 
+  /**
+   * Ontwerpafbeeldingen (tot 6 MB per kant) gaan niet in de orderlijst mee: de werkplaats krijgt
+   * een adres waar de afbeelding los wordt opgehaald (/api/orders/:id/design/front|back).
+   */
   function serializeAdminOrder(order: any) {
-    const result = { ...order };
+    const { hasFrontImage, hasBackImage, ...result } = order;
+    const front = hasFrontImage ?? Boolean(order.imageSrcUrl);
+    const back = hasBackImage ?? Boolean(order.backImageSrcUrl);
+    const id = encodeURIComponent(String(order.id));
+    result.imageSrcUrl = front ? `/api/orders/${id}/design/front` : null;
+    result.backImageSrcUrl = back ? `/api/orders/${id}/design/back` : null;
     if (Array.isArray(order.customerFiles)) {
       result.customerFiles = order.customerFiles.map(({ dataUrl: _dataUrl, ...file }: any) => file);
     }
@@ -619,6 +674,28 @@ async function startServer() {
     }
   }
 
+  /** Klantbestanden en drukklare bestanden van een opdracht kopiëren (max. 20 bestanden, samen max. 40 MB). */
+  async function copyFilesForRepeat(source: Order) {
+    const sourceLabel = String(source.order_number || source.id);
+    const candidates = [
+      ...(Array.isArray(source.customerFiles) ? source.customerFiles : []),
+      ...(Array.isArray(source.extraFiles) ? source.extraFiles.filter((file: any) => file?.printReady) : []),
+    ].slice(0, 20);
+    const addFiles: NewFile[] = [];
+    const extraFiles: any[] = [];
+    let total = 0;
+    for (const meta of candidates) {
+      if (!meta?.id) continue;
+      const file = await storage.getFile(source.id, String(meta.id));
+      if (!file || total + file.data.length > 40 * 1024 * 1024) continue;
+      total += file.data.length;
+      const id = crypto.randomBytes(12).toString("hex");
+      addFiles.push({ id, fileName: file.fileName, fileType: file.fileType, dataUrl: `data:${file.fileType};base64,${file.data.toString("base64")}` });
+      extraFiles.push({ id, fileName: file.fileName, fileType: file.fileType, size: file.data.length, label: `Uit vorige opdracht ${sourceLabel}`, uploadedAt: new Date().toISOString(), ...(meta.printReady ? { printReady: true } : {}) });
+    }
+    return { addFiles, fields: { extraFiles } };
+  }
+
   async function createOrder(data: any, assignedStaff?: string, allowTicketFields = false, branch?: unknown, extras?: { addFiles: NewFile[]; fields: Record<string, unknown> }) {
     const safeData = sanitizeOrderData(data, allowTicketFields);
     if (!safeData) return null;
@@ -871,6 +948,7 @@ async function startServer() {
       branch
     };
     await storage.addStaff(newMember);
+    await audit("Beheerder", "Medewerker toegevoegd", undefined, { name, role, branch });
     res.json(newMember);
   }));
 
@@ -898,11 +976,14 @@ async function startServer() {
       if (!isBranch(member.branch)) return res.status(400).json({ error: "Geef deze medewerker eerst een filiaal." });
       await storage.setMeta(`staffpw:${member.id}`, hashPassword(password));
     }
+    await audit("Beheerder", "Rechten medewerker gewijzigd", undefined, { name: member.name, ...(permissions !== undefined ? { permissions } : {}), ...(password ? { password: "nieuw wachtwoord ingesteld" } : {}) });
     res.json({ success: true });
   }));
 
   app.delete("/api/staff/:id", requireAdmin, asyncRoute(async (req, res) => {
+    const removed = (await storage.listStaff()).find((item) => item.id === req.params.id);
     await storage.deleteStaff(req.params.id);
+    if (removed) await audit("Beheerder", "Medewerker verwijderd", undefined, { name: removed.name, branch: removed.branch || "" });
     await storage.setMeta(`staffpw:${req.params.id}`, "");
     await storage.setMeta(`staffperm:${req.params.id}`, "");
     res.json({ success: true });
@@ -921,6 +1002,7 @@ async function startServer() {
       return res.status(400).json({ error: "Ongeldige rechten." });
     }
     await storage.setMeta(`branchperm:${branch}`, JSON.stringify(permissions));
+    await audit("Beheerder", "Rechten filiaal gewijzigd", undefined, { branch, permissions });
     res.json({ success: true });
   }));
 
@@ -929,6 +1011,7 @@ async function startServer() {
     if (!isBranch(branch)) return res.status(400).json({ error: "Kies een filiaal." });
     if (!(await storage.listStaff()).some((member) => member.id === req.params.id)) return res.status(404).json({ error: "Medewerker niet gevonden." });
     await storage.updateStaffBranch(req.params.id, branch);
+    await audit("Beheerder", "Filiaal medewerker gewijzigd", undefined, { staffId: req.params.id, branch });
     res.json({ success: true });
   }));
 
@@ -938,10 +1021,41 @@ async function startServer() {
     if (!isBranch(branch)) return res.status(404).json({ error: "Onbekend filiaal." });
     if (password.length < 8 || password.length > 100) return res.status(400).json({ error: "Het wachtwoord moet 8 tot 100 tekens zijn." });
     await storage.setMeta(`branchpw:${branch}`, hashPassword(password));
+    await audit("Beheerder", "Wachtwoord filiaal gewijzigd", undefined, { branch });
     res.json({ success: true });
   }));
 
-  const visibleOrders = async (info: SessionInfo) => (await storage.listOrders()).filter((order) => canSeeOrder(order, info)).map(serializeAdminOrder);
+  // Klantnotities (bijv. "wil altijd 350 grams"), per klant-sleutel: e:<e-mail>, p:<telefoon> of n:<naam>.
+  const CUSTOMER_NOTES_KEY = "customer_notes";
+  const readCustomerNotes = async (): Promise<Record<string, { note: string; by: string; at: string }>> => {
+    try {
+      const parsed = JSON.parse((await storage.getMeta(CUSTOMER_NOTES_KEY)) || "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  app.get("/api/customer-notes", requireStaffSession, asyncRoute(async (_req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ notes: await readCustomerNotes() });
+  }));
+
+  app.put("/api/customer-notes", requireStaffSession, asyncRoute(async (req, res) => {
+    const info = res.locals.session as SessionInfo;
+    const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
+    const note = typeof req.body?.note === "string" ? req.body.note.replace(/\r\n/g, "\n").trim() : null;
+    if (!/^[epno]:.{1,320}$/.test(key) || note === null || note.length > 2000) {
+      return res.status(400).json({ error: "Ongeldige klantnotitie (max. 2000 tekens)." });
+    }
+    const notes = await readCustomerNotes();
+    if (note) notes[key] = { note, by: await resolveActor(info, req.body?.actingAs), at: new Date().toISOString() };
+    else delete notes[key];
+    await storage.setMeta(CUSTOMER_NOTES_KEY, JSON.stringify(notes));
+    res.json({ success: true, note: notes[key] || null });
+  }));
+
+  const visibleOrders = async (info: SessionInfo) => (await storage.listOrdersLight()).filter((order) => canSeeOrder(order, info)).map(serializeAdminOrder);
 
   app.get("/api/orders", requireStaffSession, asyncRoute(async (req, res) => {
     res.json(await visibleOrders(res.locals.session));
@@ -957,6 +1071,18 @@ async function startServer() {
       return res.status(404).json({ error: "Order not found." });
     }
     res.json(serializeAdminOrder(order));
+  }));
+
+  app.get("/api/orders/:id/design/:side", requireStaffSession, asyncRoute(async (req, res) => {
+    const side = req.params.side;
+    if (side !== "front" && side !== "back") return res.status(404).json({ error: "File not found." });
+    const order = await storage.getOrder(req.params.id);
+    if (!order || !canSeeOrder(order, res.locals.session)) return res.status(404).json({ error: "File not found." });
+    const match = /^data:(image\/(?:png|jpeg));base64,(.+)$/.exec(String((side === "front" ? order.imageSrcUrl : order.backImageSrcUrl) || ""));
+    if (!match) return res.status(404).json({ error: "File not found." });
+    res.setHeader("Cache-Control", "private, no-cache");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return res.type(match[1]).send(Buffer.from(match[2], "base64"));
   }));
 
   app.get("/api/orders/:id/files/:fileId", requireStaffSession, asyncRoute(async (req, res) => {
@@ -1139,8 +1265,26 @@ async function startServer() {
     const assignedStaff = typeof orderData?.assignedStaff === "string" ? orderData.assignedStaff.trim() : "";
     const staffExists = !assignedStaff || (await storage.listStaff()).some((member) => member.name === assignedStaff);
     if (!staffExists) return res.status(400).json({ error: "Invalid staff assignment." });
-    const created = await createOrder(orderData, assignedStaff || undefined, true, newBranch);
+    // "Herhaal order": bestanden van de vorige opdracht gaan als bijlage mee naar de nieuwe bon.
+    let repeatExtras: { addFiles: NewFile[]; fields: Record<string, unknown> } | undefined;
+    const repeatOf = typeof req.body?.repeatOf === "string" ? req.body.repeatOf : "";
+    if (repeatOf) {
+      const source = await storage.getOrder(repeatOf);
+      if (!source || !canSeeOrder(source, info)) return res.status(404).json({ error: "De opdracht om te herhalen bestaat niet." });
+      repeatExtras = await copyFilesForRepeat(source);
+    }
+    const created = await createOrder(orderData, assignedStaff || undefined, true, newBranch, repeatExtras);
     if (!created) return res.status(400).json({ error: "Invalid order data." });
+    await audit(await resolveActor(info, req.body?.actingAs), "Opdracht aangemaakt", created.order.id, { ...orderRef(created.order), ...(repeatOf ? { repeatOf } : {}) });
+    if (repeatOf) {
+      const label = String((await storage.getOrder(repeatOf))?.order_number || repeatOf);
+      const actor = await resolveActor(info, req.body?.actingAs);
+      await storage.updateOrder(created.order.id, (order) => {
+        order.repeatOf = repeatOf;
+        order.history = Array.isArray(order.history) ? order.history : [];
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Herhaling van opdracht ${label}.`, internal: true, by: actor } as any);
+      });
+    }
     return res.status(201).json({
       success: true,
       orderId: created.order.id,
@@ -1152,7 +1296,7 @@ async function startServer() {
 
   app.put("/api/orders/:id", requireStaffSession, asyncRoute(async (req, res) => {
     const info = res.locals.session as SessionInfo;
-    const { status, note, assignedStaff, payment, sharedWith, moveToBranch, edit, logNote, extraInfo, helpRequest, actingAs, prepressCheck, workTask, workDone, customerMessage, rush, readyTime, offset, production } = req.body || {};
+    const { status, note, assignedStaff, payment, sharedWith, moveToBranch, edit, logNote, extraInfo, helpRequest, actingAs, prepressCheck, workTask, workDone, customerMessage, rush, readyTime, offset, production, checklist, reprint, reprintRemove } = req.body || {};
     const actor = await resolveActor(info, actingAs);
     const current = await storage.getOrder(req.params.id);
     if (!current || !canSeeOrder(current, info)) return res.status(404).json({ error: "Order not found." });
@@ -1241,6 +1385,27 @@ async function startServer() {
     }
     if (status !== undefined && (typeof status !== "string" || !KNOWN_STATUSES.includes(status))) {
       return res.status(400).json({ error: "Onbekende status." });
+    }
+    // Afrondchecklist: een opdracht gaat pas naar "Klaar voor afhalen" of "Afgerond" als geteld, afgewerkt en verpakt zijn afgevinkt.
+    const checklistOk = checklist !== undefined && checklist !== null && typeof checklist === "object"
+      && FINISH_CHECKLIST.every((item) => checklist[item.key] === true);
+    if (checklist !== undefined && !checklistOk) return res.status(400).json({ error: "Vink alle punten van de afrondchecklist af.", code: "checklist_required" });
+    if (status && FINISH_STATUSES.includes(status) && status !== (current.status || "Ingediend") && !(current as any).finishChecklist && !checklistOk) {
+      return res.status(400).json({ error: "Vink eerst de afrondchecklist af (geteld, afgewerkt, verpakt).", code: "checklist_required" });
+    }
+    if (reprint !== undefined) {
+      if (!hasPerm(info, "status_wijzigen")) return denyPerm(res);
+      const r = reprint as any;
+      const valid = r && typeof r === "object" && !Array.isArray(r)
+        && REPRINT_CAUSES.includes(r.cause)
+        && typeof r.description === "string" && r.description.trim().length > 0 && r.description.length <= 1000
+        && (r.quantity === undefined || r.quantity === null || (Number.isInteger(r.quantity) && r.quantity >= 0 && r.quantity <= 100000))
+        && (r.cost === undefined || r.cost === null || (typeof r.cost === "number" && Number.isFinite(r.cost) && r.cost >= 0 && r.cost <= 100000))
+        && (r.kind === "herdruk" || r.kind === "klacht");
+      if (!valid) return res.status(400).json({ error: "Vul soort, oorzaak en omschrijving van de herdruk of klacht in." });
+    }
+    if (reprintRemove !== undefined && (info.role !== "admin" || typeof reprintRemove !== "string")) {
+      return res.status(403).json({ error: "Alleen de beheerder kan een registratie verwijderen." });
     }
     if (note !== undefined && (typeof note !== "string" || note.length > 2000)) {
       return res.status(400).json({ error: "Invalid note." });
@@ -1414,6 +1579,35 @@ async function startServer() {
           internal: true
         });
       }
+      if (checklistOk && !(order as any).finishChecklist) {
+        (order as any).finishChecklist = { ...Object.fromEntries(FINISH_CHECKLIST.map((item) => [item.key, true])), by: actor, at: new Date().toISOString() };
+        order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Afrondchecklist afgevinkt: ${FINISH_CHECKLIST.map((item) => item.label.toLowerCase()).join(", ")}.`, internal: true });
+      }
+
+      if (reprint !== undefined) {
+        const r = reprint as any;
+        const entry = {
+          id: crypto.randomBytes(8).toString("hex"),
+          kind: r.kind,
+          cause: r.cause,
+          description: r.description.trim(),
+          ...(Number.isInteger(r.quantity) ? { quantity: r.quantity } : {}),
+          ...(typeof r.cost === "number" ? { cost: Math.round(r.cost * 100) / 100 } : {}),
+          by: actor,
+          at: new Date().toISOString(),
+        };
+        (order as any).reprints = [...(Array.isArray((order as any).reprints) ? (order as any).reprints : []), entry].slice(-50);
+        order.history.push({ date: entry.at, status: order.status || "Ingediend", note: `${entry.kind === "herdruk" ? "Herdruk" : "Klacht"} geregistreerd (oorzaak: ${entry.cause.toLowerCase()}): ${entry.description}`, internal: true });
+      }
+      if (reprintRemove !== undefined) {
+        const list: any[] = Array.isArray((order as any).reprints) ? (order as any).reprints : [];
+        const target = list.find((item) => item.id === reprintRemove);
+        if (target) {
+          (order as any).reprints = list.filter((item) => item.id !== reprintRemove);
+          order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: `Registratie verwijderd: ${target.kind} (${target.cause}).`, internal: true });
+        }
+      }
+
       // Wie deed het? Alleen zichtbaar in de backoffice, nooit voor de klant.
       for (let index = historyStart; index < order.history.length; index += 1) (order.history[index] as any).by = actor;
     });
@@ -1421,6 +1615,11 @@ async function startServer() {
     if (!updated) {
       return res.status(404).json({ error: "Order not found." });
     }
+    const changes = auditDiff(current, updated);
+    if (changes.length) await audit(actor, edit !== undefined ? "Bon aangepast" : payment !== undefined ? "Betaling gewijzigd" : "Opdracht gewijzigd", updated.id, { ...orderRef(updated), changes });
+    if (reprint !== undefined) await audit(actor, "Herdruk/klacht geregistreerd", updated.id, { ...orderRef(updated), ...reprint });
+    if (reprintRemove !== undefined) await audit(actor, "Herdruk/klacht verwijderd", updated.id, { ...orderRef(updated), id: reprintRemove });
+    if (moveToBranch !== undefined || sharedWith !== undefined) await audit(actor, "Filiaal/delen gewijzigd", updated.id, { ...orderRef(updated), ...(moveToBranch !== undefined ? { moveToBranch } : {}), ...(sharedWith !== undefined ? { sharedWith } : {}) });
     return res.json({ success: true, order: serializeAdminOrder(updated) });
   }));
 
@@ -1654,9 +1853,151 @@ async function startServer() {
   }));
 
   app.delete("/api/orders/:id", requireAdmin, asyncRoute(async (req, res) => {
-    await storage.deleteOrder(req.params.id);
+    const info = res.locals.session as SessionInfo;
+    const order = await storage.getOrder(req.params.id);
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    await storage.deleteOrder(req.params.id, actorName(info));
+    await audit(actorName(info), "Opdracht verwijderd (prullenbak)", order.id, orderRef(order));
     res.json({ success: true });
   }));
+
+  /* ---------- Beheer: wijzigingslog, prullenbak, bestanden opruimen ---------- */
+
+  const TRASH_DAYS = 30;
+
+  app.get("/api/admin/audit", requireAdmin, asyncRoute(async (req, res) => {
+    const orderId = typeof req.query.orderId === "string" ? req.query.orderId : undefined;
+    const limit = Number(req.query.limit) || 300;
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ entries: await storage.listAudit({ limit, orderId }) });
+  }));
+
+  app.get("/api/admin/trash", requireAdmin, asyncRoute(async (_req, res) => {
+    const orders = await storage.listDeletedOrders();
+    res.json({
+      days: TRASH_DAYS,
+      orders: orders.map((order) => ({
+        id: order.id, order_number: order.order_number || "", clientName: order.clientName || "", branch: order.branch || "",
+        grand_total: Number(order.grand_total) || 0, createdAt: order.createdAt, deletedAt: order.deletedAt, deletedBy: order.deletedBy || "",
+      })),
+    });
+  }));
+
+  app.post("/api/admin/trash/:id/restore", requireAdmin, asyncRoute(async (req, res) => {
+    const info = res.locals.session as SessionInfo;
+    const restored = await storage.restoreOrder(req.params.id);
+    if (!restored) return res.status(404).json({ error: "Deze opdracht staat niet (meer) in de prullenbak." });
+    await storage.updateOrder(restored.id, (order) => {
+      order.history = Array.isArray(order.history) ? order.history : [];
+      order.history.push({ date: new Date().toISOString(), status: order.status || "Ingediend", note: "Opdracht teruggezet uit de prullenbak.", internal: true, by: actorName(info) } as any);
+    });
+    await audit(actorName(info), "Opdracht teruggezet uit prullenbak", restored.id, orderRef(restored));
+    res.json({ success: true });
+  }));
+
+  // Bestanden van afgeronde opdrachten na X maanden verwijderen (AVG). De opdracht zelf blijft bestaan.
+  const RETENTION_KEY = "file_retention";
+  type RetentionSettings = { enabled: boolean; months: number; lastRun?: string; lastRemoved?: number };
+  const readRetention = async (): Promise<RetentionSettings> => {
+    try {
+      const parsed = JSON.parse((await storage.getMeta(RETENTION_KEY)) || "{}");
+      return { enabled: parsed.enabled === true, months: Number.isInteger(parsed.months) && parsed.months >= 1 && parsed.months <= 120 ? parsed.months : 6, lastRun: parsed.lastRun, lastRemoved: parsed.lastRemoved };
+    } catch {
+      return { enabled: false, months: 6 };
+    }
+  };
+
+  const lastActivity = (order: Order) => {
+    const dates = [order.createdAt, ...(Array.isArray(order.history) ? order.history.map((entry: any) => entry?.date) : [])].filter(Boolean).map((value) => new Date(value).getTime()).filter(Number.isFinite);
+    return dates.length ? Math.max(...dates) : 0;
+  };
+  const storedFilesOf = (order: Order) => [...(Array.isArray(order.customerFiles) ? order.customerFiles : []), ...(Array.isArray(order.extraFiles) ? order.extraFiles : [])].filter((file: any) => file?.id);
+
+  async function retentionCandidates(months: number) {
+    const cutoff = new Date();
+    cutoff.setMonth(cutoff.getMonth() - months);
+    return (await storage.listOrders()).filter((order) =>
+      order.status === "Verzonden"
+      && lastActivity(order) < cutoff.getTime()
+      && (storedFilesOf(order).length > 0 || order.imageSrcUrl || order.backImageSrcUrl));
+  }
+
+  async function purgeOrderFiles(order: Order, actor: string) {
+    const files = storedFilesOf(order);
+    const names = files.map((file: any) => String(file.fileName || "")).slice(0, 50);
+    const count = files.length + (order.imageSrcUrl ? 1 : 0) + (order.backImageSrcUrl ? 1 : 0);
+    await storage.updateOrder(order.id, (current) => {
+      const ids = storedFilesOf(current).map((file: any) => String(file.id));
+      current.customerFiles = [];
+      current.extraFiles = [];
+      current.tshirt_files = {};
+      current.tshirt_proofs = {};
+      delete current.imageSrcUrl;
+      delete current.backImageSrcUrl;
+      current.filesPurged = { at: new Date().toISOString(), count, names, by: actor };
+      current.history = Array.isArray(current.history) ? current.history : [];
+      current.history.push({ date: new Date().toISOString(), status: current.status || "Verzonden", note: `${count} bestand(en) verwijderd volgens de bewaartermijn.`, internal: true, by: actor } as any);
+      return { removeFileIds: ids };
+    });
+    return count;
+  }
+
+  async function runRetention(actor: string) {
+    const settings = await readRetention();
+    const candidates = await retentionCandidates(settings.months);
+    let removed = 0;
+    for (const order of candidates) removed += await purgeOrderFiles(order, actor);
+    await storage.setMeta(RETENTION_KEY, JSON.stringify({ ...settings, lastRun: new Date().toISOString(), lastRemoved: removed }));
+    if (candidates.length) await audit(actor, "Bestanden opgeruimd (bewaartermijn)", undefined, { termijnMaanden: settings.months, opdrachten: candidates.length, bestanden: removed });
+    return { orders: candidates.length, files: removed };
+  }
+
+  app.get("/api/admin/file-retention", requireAdmin, asyncRoute(async (_req, res) => {
+    const settings = await readRetention();
+    const candidates = await retentionCandidates(settings.months);
+    res.json({
+      ...settings,
+      preview: candidates.slice(0, 200).map((order) => ({
+        id: order.id, order_number: order.order_number || "", clientName: order.clientName || "", lastActivity: new Date(lastActivity(order)).toISOString(),
+        files: storedFilesOf(order).length + (order.imageSrcUrl ? 1 : 0) + (order.backImageSrcUrl ? 1 : 0),
+      })),
+      total: candidates.length,
+    });
+  }));
+
+  app.put("/api/admin/file-retention", requireAdmin, asyncRoute(async (req, res) => {
+    const info = res.locals.session as SessionInfo;
+    const enabled = req.body?.enabled;
+    const months = req.body?.months;
+    if (typeof enabled !== "boolean" || !Number.isInteger(months) || months < 1 || months > 120) {
+      return res.status(400).json({ error: "Kies een bewaartermijn van 1 tot 120 maanden." });
+    }
+    const current = await readRetention();
+    await storage.setMeta(RETENTION_KEY, JSON.stringify({ ...current, enabled, months }));
+    await audit(actorName(info), "Bewaartermijn bestanden ingesteld", undefined, { automatisch: enabled ? "aan" : "uit", termijnMaanden: months });
+    res.json({ success: true });
+  }));
+
+  app.post("/api/admin/file-retention/run", requireAdmin, asyncRoute(async (_req, res) => {
+    const info = res.locals.session as SessionInfo;
+    res.json({ success: true, ...(await runRetention(actorName(info))) });
+  }));
+
+  // Dagelijks onderhoud: prullenbak legen na 30 dagen en (als aangezet) oude bestanden opruimen.
+  const housekeeping = async () => {
+    try {
+      const before = new Date(Date.now() - TRASH_DAYS * 24 * 60 * 60 * 1000);
+      const purged = await storage.purgeDeletedOrders(before);
+      if (purged) await audit("Systeem", "Prullenbak geleegd", undefined, { opdrachten: purged, ouderDanDagen: TRASH_DAYS });
+      const settings = await readRetention();
+      const lastRun = settings.lastRun ? new Date(settings.lastRun).getTime() : 0;
+      if (settings.enabled && Date.now() - lastRun > 20 * 60 * 60 * 1000) await runRetention("Systeem");
+    } catch (error) {
+      console.error("[onderhoud] Mislukt:", (error as Error).message);
+    }
+  };
+  setTimeout(housekeeping, 60 * 1000).unref();
+  setInterval(housekeeping, 6 * 60 * 60 * 1000).unref();
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

@@ -86,6 +86,8 @@ interface OrderTicketWorkspaceProps {
   editOrder?: Record<string, any> | null;
   /** Ingelogd als filiaal: dit filiaal staat vast en hoeft niet gekozen te worden. */
   fixedBranch?: string;
+  /** "Herhaal order": nieuwe bon met dezelfde klant en producten als deze opdracht. */
+  repeatOrder?: Record<string, any> | null;
   onEditSaved?: () => void;
   onEditCancel?: () => void;
   /** Bestaande opdrachtbon alleen tonen om opnieuw te printen (niets wordt aangepast). */
@@ -355,7 +357,7 @@ function PaymentBox({ title, checked, shaded, onToggle, disabled, children }: { 
 /* Hoofdcomponent                                                      */
 /* ------------------------------------------------------------------ */
 
-export default function OrderTicketWorkspace({ products, staff, onOrderCreated, onViewOrders, publicAccess = false, editOrder = null, onEditSaved, onEditCancel, fixedBranch, printOrder = null, onPrintClose }: OrderTicketWorkspaceProps) {
+export default function OrderTicketWorkspace({ products, staff, onOrderCreated, onViewOrders, publicAccess = false, editOrder = null, onEditSaved, onEditCancel, fixedBranch, repeatOrder = null, printOrder = null, onPrintClose }: OrderTicketWorkspaceProps) {
   const [ticketNumber, setTicketNumber] = useState(newTicketNumber);
   const [customerName, setCustomerName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
@@ -635,12 +637,14 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   };
 
   // Bestaande bon: velden vullen vanuit de opgeslagen opdracht.
+  // Bij "Herhaal order" alleen klant, producten en opmerkingen; datum, betaling en status beginnen opnieuw.
   useEffect(() => {
-    if (!editOrder) return;
-    const o = editOrder;
+    const o = editOrder || repeatOrder;
+    if (!o) return;
+    const repeat = !editOrder;
     const num = (value: unknown) => Number(value) || 0;
     const euro = (value: number) => value.toFixed(2).replace('.', ',');
-    setTicketNumber(String(o.order_number || ''));
+    if (!repeat) setTicketNumber(String(o.order_number || ''));
     setCustomerName(String(o.clientName || ''));
     setContactPerson(String(o.contact_person || ''));
     setAddress(String(o.client_address || ''));
@@ -648,6 +652,13 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setEmail(String(o.clientEmail || ''));
     setPhone(o.clientPhone && o.clientPhone !== '-' ? String(o.clientPhone) : '');
     setReference(String(o.clientReference || ''));
+    if (repeat) {
+      setDeliveryMethod(o.delivery_method === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
+      setDeliveryAddress(String(o.delivery_address || ''));
+      setNotes(String(o.notes || ''));
+      if (o.branch && !fixedBranch) setBranch(String(o.branch));
+    }
+    if (!repeat) {
     setDeliveryDate(String(o.delivery_date || ''));
     setDeliveryMethod(o.delivery_method === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
     setDeliveryAddress(String(o.delivery_address || ''));
@@ -666,11 +677,12 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setDepositOn(paid > 0 && !(full && paid >= total));
     setRestPaid(full && paid < total);
     setPrepayment(paid > 0 && paid < total ? euro(paid) : '0,00');
+    }
     try {
       const saved = JSON.parse(String(o.products_json || '[]')) as Array<Record<string, any>>;
-      setLines(saved.map((line) => ({
+      if (saved.length) setLines(saved.map((line) => ({
         ...emptyLine(),
-        lineId: String(line.id || ''),
+        ...(repeat ? {} : { lineId: String(line.id || '') }),
         description: String(line.description || ''),
         productId: String(line.productId || ''),
         category: String(line.category || ''),
@@ -691,11 +703,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     }
     // Alleen bij het openen van de bon.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editOrder?.id]);
+  }, [editOrder?.id, repeatOrder?.id]);
 
   // Een bon die nog niet is afgerond blijft 8 uur bewaard in deze browser (zonder bestanden).
   useEffect(() => {
-    if (draftRestoredRef.current || editOrder) return;
+    if (draftRestoredRef.current || editOrder || repeatOrder) return;
     draftRestoredRef.current = true;
     try {
       setDraftReady(true);
@@ -738,7 +750,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   }, []);
 
   useEffect(() => {
-    if (!draftReady || createdTicket || editOrder) return;
+    if (!draftReady || createdTicket || editOrder || repeatOrder) return;
     const hasContent = Boolean(customerName.trim() || email.trim() || phone.trim() || notes.trim() || lines.some((line) => line.description.trim() || line.price.trim() || line.draftToken));
     try {
       if (!hasContent) {
@@ -1077,7 +1089,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         method: editOrder ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(editOrder ? { edit: { orderData: payload } } : { orderData: payload }),
+        body: JSON.stringify(editOrder ? { edit: { orderData: payload } } : { orderData: payload, ...(repeatOrder ? { repeatOf: String(repeatOrder.id) } : {}) }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -1103,7 +1115,9 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         return;
       }
       const uploadLinks: CreatedTicket['productUploadLinks'] = Array.isArray(result.productUploadLinks) ? result.productUploadLinks : [];
-      try { window.localStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* geen opslag beschikbaar */ }
+      if (!repeatOrder) {
+        try { window.localStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* geen opslag beschikbaar */ }
+      }
       setCreatedTicket({
         id: result.orderId,
         trackingToken: result.trackingToken,
@@ -1410,11 +1424,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         {/* Werkbalk, zoals de knoppen bovenaan de papieren bon */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-extrabold text-slate-900">{editOrder ? `Opdrachtbon ${ticketNumber} aanpassen` : 'Nieuwe opdrachtbon'}</h2>
-            <p className="text-xs text-slate-500">{editOrder ? 'Wijzigingen worden bij het opslaan in de opdracht overgenomen en in het logboek van de opdracht vermeld.' : 'Na opslaan staat de opdracht direct in het backoffice ordersysteem.'}</p>
+            <h2 className="text-lg font-extrabold text-slate-900">{editOrder ? `Opdrachtbon ${ticketNumber} aanpassen` : repeatOrder ? `Herhaling van ${repeatOrder.order_number ? `bon ${repeatOrder.order_number}` : `opdracht ${repeatOrder.id}`}` : 'Nieuwe opdrachtbon'}</h2>
+            <p className="text-xs text-slate-500">{editOrder ? 'Wijzigingen worden bij het opslaan in de opdracht overgenomen en in het logboek van de opdracht vermeld.' : repeatOrder ? 'Klant en producten zijn overgenomen; de bestanden van de vorige opdracht komen na opslaan als bijlage mee. Vul een nieuwe leverdatum in en controleer de prijzen.' : 'Na opslaan staat de opdracht direct in het backoffice ordersysteem.'}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {editOrder ? (
+            {editOrder || repeatOrder ? (
               <button type="button" onClick={() => onEditCancel?.()} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
                 Annuleren
               </button>
