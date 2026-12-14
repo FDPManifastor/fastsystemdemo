@@ -90,6 +90,9 @@ interface OrderTicketWorkspaceProps {
   repeatOrder?: Record<string, any> | null;
   onEditSaved?: () => void;
   onEditCancel?: () => void;
+  /** Bestaande opdrachtbon alleen tonen om opnieuw te printen (niets wordt aangepast). */
+  printOrder?: Record<string, any> | null;
+  onPrintClose?: () => void;
 }
 
 interface CreatedTicket {
@@ -354,7 +357,7 @@ function PaymentBox({ title, checked, shaded, onToggle, disabled, children }: { 
 /* Hoofdcomponent                                                      */
 /* ------------------------------------------------------------------ */
 
-export default function OrderTicketWorkspace({ products, staff, onOrderCreated, onViewOrders, publicAccess = false, editOrder = null, onEditSaved, onEditCancel, fixedBranch, repeatOrder = null }: OrderTicketWorkspaceProps) {
+export default function OrderTicketWorkspace({ products, staff, onOrderCreated, onViewOrders, publicAccess = false, editOrder = null, onEditSaved, onEditCancel, fixedBranch, repeatOrder = null, printOrder = null, onPrintClose }: OrderTicketWorkspaceProps) {
   const [ticketNumber, setTicketNumber] = useState(newTicketNumber);
   const [customerName, setCustomerName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
@@ -393,7 +396,31 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   const handledDraftFiles = useRef<Set<string>>(new Set());
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [createdTicket, setCreatedTicket] = useState<CreatedTicket | null>(null);
+  const [createdTicket, setCreatedTicket] = useState<CreatedTicket | null>(() => {
+    if (!printOrder) return null;
+    let savedLines: any[] = [];
+    try {
+      const parsed = JSON.parse(String(printOrder.products_json || '[]'));
+      if (Array.isArray(parsed)) savedLines = parsed;
+    } catch { /* onleesbare productregels: bon zonder uploadcodes tonen */ }
+    return {
+      id: String(printOrder.id || ''),
+      trackingToken: String(printOrder.trackingToken || ''),
+      createdAt: String(printOrder.createdAt || new Date().toISOString()),
+      data: { ...printOrder, products_json: JSON.stringify(savedLines) },
+      branch: typeof printOrder.branch === 'string' ? printOrder.branch : undefined,
+      // Zelfde volgorde als de productregels; een regel zonder uploadcode krijgt geen QR.
+      productUploadLinks: savedLines.map((line) => (!line || !line.uploadToken ? undefined : {
+        id: String(line.id || ''),
+        uploadToken: String(line.uploadToken),
+        description: String(line.description || ''),
+        quantity: Number(line.quantity) || 1,
+        widthMm: Number(line.widthMm) || 0,
+        heightMm: Number(line.heightMm) || 0,
+        printSides: line.printSides === 'double' ? 'double' : 'single',
+      })) as CreatedTicket['productUploadLinks'],
+    };
+  });
   const [specOpenIndex, setSpecOpenIndex] = useState<number | null>(null);
   const [calculatorIndex, setCalculatorIndex] = useState<number | null>(null);
   const [customMenuOpen, setCustomMenuOpen] = useState(false);
@@ -1203,8 +1230,8 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       <div className="mx-auto max-w-4xl space-y-5 animate-fade-in font-sans">
         <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
           <div>
-            <h3 className="text-base font-extrabold text-emerald-900">Opdrachtbon opgeslagen</h3>
-            <p className="mt-0.5 text-xs text-emerald-800">De bon staat in het ordersysteem. Ieder product heeft een eigen QR-code om bestanden aan te leveren.</p>
+            <h3 className="text-base font-extrabold text-emerald-900">{printOrder ? `Opdrachtbon ${String(d.order_number || '')}` : 'Opdrachtbon opgeslagen'}</h3>
+            <p className="mt-0.5 text-xs text-emerald-800">{printOrder ? 'Print de bon opnieuw of sla hem op als PDF. Er wordt niets aan de opdracht veranderd.' : 'De bon staat in het ordersysteem. Ieder product heeft een eigen QR-code om bestanden aan te leveren.'}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={emailTicket} className="inline-flex items-center gap-2 rounded-lg bg-[#e31c24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#b8141a]">
@@ -1213,6 +1240,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
             <button type="button" onClick={printTicket} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800">
               <Printer className="h-4 w-4" /> Printen / Opslaan als PDF
             </button>
+            {printOrder && (
+              <button type="button" onClick={onPrintClose} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                Sluiten
+              </button>
+            )}
           </div>
         </div>
 
@@ -1363,14 +1395,14 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
           ) : null}
         </article>
 
-        <div className="no-print flex flex-wrap gap-3">
+        {!printOrder && <div className="no-print flex flex-wrap gap-3">
           <button type="button" onClick={resetForm} className="rounded-lg bg-[#e31c24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#b8141a]">
             Nieuwe opdrachtbon
           </button>
           <button type="button" onClick={onViewOrders} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
             {publicAccess ? 'Terug naar startpagina' : 'Naar orders overzicht'}
           </button>
-        </div>
+        </div>}
         {printStyles}
       </div>
     );

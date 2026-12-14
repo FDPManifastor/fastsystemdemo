@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FileThumb, TicketPrepressModal, getUploadFileType, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, readFileAsDataUrl } from './ticket/TicketTools';
 import { formatWhen, helpRequestsOf, orderProgress, type AnyOrder } from '../utils/orderProgress';
 
@@ -22,7 +22,7 @@ const HELP_STATUS: Record<string, { label: string; tone: string }> = {
   cancelled: { label: 'Ingetrokken', tone: 'border-slate-200 bg-slate-50 text-slate-500' },
 };
 
-const btn = 'min-h-[44px] rounded-xl px-4 text-sm font-extrabold active:scale-[0.98] disabled:opacity-50';
+const btn = 'min-h-[40px] rounded-lg px-4 text-sm font-bold active:scale-[0.98] disabled:opacity-50';
 
 /** Grote badge: wie is hiermee bezig? Met één tik "ik pak dit op", of kies een collega uit de lijst. */
 export function WhoBadge({ order, me, canAssign, onAssign, staff = [] }: { order: AnyOrder; me: string; canAssign: boolean; onAssign: (name: string) => void; staff?: string[] }) {
@@ -41,7 +41,7 @@ export function WhoBadge({ order, me, canAssign, onAssign, staff = [] }: { order
   );
   if (order.assignedStaff) {
     return (
-      <span className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-sm font-extrabold text-emerald-900">
+      <span className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-sm font-bold text-emerald-900">
         <span aria-hidden>👤</span> {order.assignedStaff} is bezig
         {canAssign && me && me !== order.assignedStaff && (
           <button type="button" onClick={(event) => { event.stopPropagation(); onAssign(me); }} className="ml-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100">
@@ -53,7 +53,7 @@ export function WhoBadge({ order, me, canAssign, onAssign, staff = [] }: { order
     );
   }
   return (
-    <span className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-extrabold text-amber-900">
+    <span className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 text-sm font-bold text-amber-900">
       <span aria-hidden>⚠</span> Nog niemand bezig
       {canAssign && me && (
         <button type="button" onClick={(event) => { event.stopPropagation(); onAssign(me); }} className="ml-1 rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700">
@@ -113,11 +113,11 @@ export function WorkTaskBox({ order, me, canEdit, act }: { order: AnyOrder; me: 
   return (
     <div
       onClick={(event) => event.stopPropagation()}
-      className={`flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-start sm:justify-between ${done ? 'border-emerald-100 bg-emerald-50/60' : 'border-amber-100 bg-amber-50/70'}`}
+      className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between"
     >
       <div className="min-w-0 flex-1">
-        <h5 className={`text-xs font-extrabold uppercase tracking-widest ${done ? 'text-emerald-800' : 'text-amber-900'}`}>
-          {done ? '✓ Werk gedaan' : '🛠 Wat moet er gebeuren'}
+        <h5 className={`text-sm font-bold ${done ? 'text-emerald-800' : 'text-slate-900'}`}>
+          {done ? '✓ Werk gedaan' : 'Wat moet er gebeuren'}
         </h5>
         <ul className={`mt-1.5 space-y-0.5 text-sm ${done ? 'text-slate-500 line-through decoration-emerald-400' : 'text-slate-900'}`}>
           {items.map((item, index) => <li key={index} className={item.startsWith('↳') ? 'pl-4 text-xs text-slate-600' : 'font-bold'}>{item.startsWith('↳') ? item : `• ${item}`}</li>)}
@@ -131,7 +131,7 @@ export function WorkTaskBox({ order, me, canEdit, act }: { order: AnyOrder; me: 
               rows={3}
               autoFocus
               placeholder="Bijv. eerst proefdruk laten zien, daarna snijden op 85 × 55 mm"
-              className="w-full rounded-xl border border-slate-300 bg-white p-2 text-sm"
+              className="w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"
             />
             <div className="flex gap-2">
               <button type="button" disabled={busy} onClick={async () => { if (await run({ workTask: draft })) setEditing(false); }} className={`${btn} bg-slate-900 text-white hover:bg-slate-700`}>Opslaan</button>
@@ -142,7 +142,7 @@ export function WorkTaskBox({ order, me, canEdit, act }: { order: AnyOrder; me: 
           <>
             {custom && (
               <p className="mt-2 whitespace-pre-wrap rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm font-semibold text-slate-900">
-                <span className="mr-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-800">Instructie:</span>{custom}
+                <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-amber-800">Instructie:</span>{custom}
               </p>
             )}
             {canEdit && !done && (
@@ -163,7 +163,7 @@ export function WorkTaskBox({ order, me, canEdit, act }: { order: AnyOrder; me: 
               </button>
             </>
           ) : (
-            <button type="button" disabled={busy} onClick={() => run({ workDone: true })} className="min-h-[52px] rounded-xl bg-amber-500 px-6 text-base font-black text-white shadow-sm hover:bg-amber-600 active:scale-[0.98] disabled:opacity-50">
+            <button type="button" disabled={busy} onClick={() => run({ workDone: true })} className="min-h-[40px] rounded-lg bg-amber-500 px-6 text-base font-bold text-white shadow-sm hover:bg-amber-600 active:scale-[0.98] disabled:opacity-50">
               ✓ Gedaan
             </button>
           )}
@@ -175,7 +175,7 @@ export function WorkTaskBox({ order, me, canEdit, act }: { order: AnyOrder; me: 
 }
 
 /** Kleine voortgangsbalk voor in de kaartkop. */
-export function ProgressMini({ order }: { order: AnyOrder }) {
+export function ProgressMini({ order, compact = false }: { order: AnyOrder; compact?: boolean }) {
   const steps = orderProgress(order);
   const done = steps.filter((step) => step.done).length;
   const next = steps.find((step) => !step.done);
@@ -184,8 +184,132 @@ export function ProgressMini({ order }: { order: AnyOrder }) {
       <span className="flex gap-0.5">
         {steps.map((step) => <span key={step.key} className={`h-1.5 w-4 rounded-full ${step.done ? 'bg-emerald-500' : 'bg-slate-200'}`} />)}
       </span>
-      {done}/{steps.length}{next ? ` · nu: ${next.label}` : ' · klaar'}
+      {done}/{steps.length}{compact ? '' : next ? ` · nu: ${next.label}` : ' · klaar'}
     </span>
+  );
+}
+
+/** Eén afvinklijst: wat is gedaan (met naam en tijd) en wat moet nog, in volgorde. */
+export function ProgressChecklist({ order }: { order: AnyOrder }) {
+  const steps = orderProgress(order);
+  const doneCount = steps.filter((step) => step.done).length;
+  const firstOpen = steps.findIndex((step) => !step.done);
+  const help = helpRequestsOf(order).filter((item) => item.status === 'open' || item.status === 'accepted');
+  return (
+    <div className="space-y-2">
+      <p className="flex items-baseline justify-between gap-2">
+        <span className="text-xs font-bold text-slate-700">Voortgang</span>
+        <span className="text-xs text-slate-500">{doneCount} van {steps.length} gedaan</span>
+      </p>
+      <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+        {steps.map((step, index) => (
+          <li key={step.key} className="flex gap-2 text-sm">
+            <span aria-hidden="true" className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold ${step.done ? 'border-emerald-700 bg-emerald-700 text-white' : index === firstOpen ? 'border-slate-900 bg-white' : 'border-slate-300 bg-white'}`}>{step.done ? '✓' : ''}</span>
+            <span className="min-w-0">
+              <span className={step.done ? 'text-slate-500' : index === firstOpen ? 'font-semibold text-slate-900' : 'text-slate-800'}>{step.label}</span>
+              <span className="sr-only">{step.done ? ' (gedaan)' : ' (nog doen)'}</span>
+              {step.done && (step.who || step.when) && <span className="block text-[11px] text-slate-500">{[step.who, formatWhen(step.when)].filter(Boolean).join(' · ')}</span>}
+              {!step.done && step.detail && <span className="block text-[11px] text-slate-500">{step.detail}</span>}
+            </span>
+          </li>
+        ))}
+        {help.map((item) => (
+          <li key={item.id} className="flex gap-2 text-sm">
+            <span aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 rounded border border-indigo-400 bg-indigo-100" />
+            <span className="min-w-0">
+              <span className="text-slate-800">Hulp: {item.to}</span>
+              <span className="block text-[11px] text-slate-500">{item.message} · {item.status === 'open' ? 'wacht op antwoord' : 'geaccepteerd'}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Bestand bij één productregel zetten vanuit de werkplaats (zelfde route als de QR-upload van de klant). */
+export function LineUploadButton({ uploadToken, hasFile, onChanged }: { uploadToken: string; hasFile: boolean; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const upload = async (file: File | null) => {
+    if (!file) return;
+    setError('');
+    const fileType = getUploadFileType(file);
+    if (!fileType) { setError('Kies een PDF-, PNG- of JPG-bestand.'); return; }
+    if (file.size > MAX_UPLOAD_BYTES) { setError(`Het bestand is groter dan ${MAX_UPLOAD_LABEL}.`); return; }
+    setBusy(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const response = await fetch(`/api/public/orders/${encodeURIComponent(uploadToken)}/product-files`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file: { fileName: file.name, fileType, dataUrl } }),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        setError(body.error || 'Uploaden is mislukt. Probeer het opnieuw.');
+      } else {
+        onChanged();
+      }
+    } catch {
+      setError('De server is niet bereikbaar. Probeer het opnieuw.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="inline-flex flex-col items-end gap-1">
+      <label className={`inline-flex min-h-[32px] cursor-pointer items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-slate-400 ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+        {busy ? 'Bezig met uploaden…' : hasFile ? 'Nog een bestand' : 'Bestand uploaden'}
+        <input type="file" accept="application/pdf,image/png,image/jpeg" disabled={busy} onChange={(event) => { const file = event.target.files?.[0] || null; event.target.value = ''; void upload(file); }} className="sr-only" />
+      </label>
+      {error && <span role="alert" className="max-w-[14rem] text-right text-[11px] font-semibold text-rose-700">{error}</span>}
+    </span>
+  );
+}
+
+/** Regel met label links en waarde rechts, voor de gegevenskolom. */
+export function InfoRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 text-sm">
+      <span className="shrink-0 text-slate-500">{label}</span>
+      <span className="min-w-0 text-right font-medium text-slate-900">{children}</span>
+    </div>
+  );
+}
+
+export interface ActionMenuItem { label: string; onClick: () => void; hidden?: boolean; tone?: 'rose' }
+
+/** Uitklapknop met een korte lijst acties. Sluit bij een klik erbuiten of Escape. */
+export function ActionMenu({ label, items }: { label: string; items: ActionMenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = items.filter((item) => !item.hidden);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => { if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  if (shown.length === 0) return null;
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-haspopup="menu" className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold ${open ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}>
+        {label}
+        <span aria-hidden="true" className={`text-[10px] transition-transform ${open ? 'rotate-180' : ''}`}>▼</span>
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 top-full z-20 mt-1 flex min-w-[13rem] flex-col rounded-lg border border-slate-300 bg-white p-1 shadow-lg">
+          {shown.map((item) => (
+            <button key={item.label} type="button" role="menuitem" onClick={() => { setOpen(false); item.onClick(); }} className={`min-h-[40px] rounded-md px-3 text-left text-sm font-medium hover:bg-slate-100 ${item.tone === 'rose' ? 'text-rose-800' : 'text-slate-900'}`}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -197,8 +321,8 @@ export function ProgressPanel({ order }: { order: AnyOrder }) {
   const help = helpRequestsOf(order).filter((item) => item.status === 'open' || item.status === 'accepted');
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
-        <h5 className="text-xs font-extrabold uppercase tracking-widest text-amber-900">Nog te doen ({todo.length + help.length})</h5>
+      <section className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+        <h5 className="text-xs font-bold uppercase tracking-widest text-amber-900">Nog te doen ({todo.length + help.length})</h5>
         {todo.length + help.length === 0 ? (
           <p className="mt-2 text-sm font-bold text-emerald-800">Alles is gedaan ✓</p>
         ) : (
@@ -224,8 +348,8 @@ export function ProgressPanel({ order }: { order: AnyOrder }) {
           </ul>
         )}
       </section>
-      <section className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
-        <h5 className="text-xs font-extrabold uppercase tracking-widest text-emerald-900">Al gedaan ({done.length})</h5>
+      <section className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+        <h5 className="text-xs font-bold uppercase tracking-widest text-emerald-900">Al gedaan ({done.length})</h5>
         <ul className="mt-2 space-y-1.5">
           {done.map((step) => (
             <li key={step.key} className="flex gap-2 text-sm">
@@ -262,11 +386,11 @@ export function HelpRequestBox({ order, staff, me, isAdmin, canAsk, act }: { ord
   };
 
   return (
-    <section className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3">
-      <h5 className="text-xs font-extrabold uppercase tracking-widest text-indigo-900">Hulp vragen aan een collega</h5>
+    <section className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3">
+      <h5 className="text-xs font-bold uppercase tracking-widest text-indigo-900">Hulp vragen aan een collega</h5>
       {canAsk && (
         <div className="mt-2 space-y-2">
-          <select value={to} onChange={(event) => setTo(event.target.value)} aria-label="Collega" className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800">
+          <select value={to} onChange={(event) => setTo(event.target.value)} aria-label="Collega" className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800">
             <option value="">Kies een collega…</option>
             {names.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
@@ -275,7 +399,7 @@ export function HelpRequestBox({ order, staff, me, isAdmin, canAsk, act }: { ord
               <button key={text} type="button" onClick={() => setMessage(text)} className="rounded-full border border-indigo-200 bg-white px-3 py-1.5 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100">{text}</button>
             ))}
           </div>
-          <textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength={500} rows={2} placeholder="Wat moet er gebeuren? Bijvoorbeeld: 200 flyers A5 printen en snijden." className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-sm" />
+          <textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength={500} rows={2} placeholder="Wat moet er gebeuren? Bijvoorbeeld: 200 flyers A5 printen en snijden." className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm" />
           <button type="button" disabled={busy || !to || !message.trim()} onClick={send} className={`${btn} bg-indigo-700 text-white hover:bg-indigo-800`}>
             {busy ? 'Versturen…' : '🙋 Hulp vragen'}
           </button>
@@ -289,7 +413,7 @@ export function HelpRequestBox({ order, staff, me, isAdmin, canAsk, act }: { ord
             return (
               <li key={item.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-extrabold text-slate-900">{item.from} → {item.to}</span>
+                  <span className="font-bold text-slate-900">{item.from} → {item.to}</span>
                   <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${status.tone}`}>{status.label}</span>
                 </div>
                 <p className="mt-1 text-slate-700">{item.message}</p>
@@ -305,7 +429,7 @@ export function HelpRequestBox({ order, staff, me, isAdmin, canAsk, act }: { ord
                     <button type="button" onClick={() => act({ helpRequest: { action: 'done', id: item.id } })} className={`${btn} bg-slate-900 text-white hover:bg-slate-700`}>Klaar gemeld</button>
                   )}
                   {item.status === 'open' && (item.from === me || isAdmin) && (
-                    <button type="button" onClick={() => act({ helpRequest: { action: 'cancel', id: item.id } })} className="min-h-[44px] rounded-xl px-3 text-xs font-bold text-slate-500 underline">Intrekken</button>
+                    <button type="button" onClick={() => act({ helpRequest: { action: 'cancel', id: item.id } })} className="min-h-[40px] rounded-lg px-3 text-xs font-bold text-slate-500 underline">Intrekken</button>
                   )}
                 </div>
               </li>
@@ -372,8 +496,8 @@ export function ExtraSpecBox({ order, me, canEdit, canFiles, act, onChanged }: {
   };
 
   return (
-    <section className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/60 p-3">
-      <h5 className="text-xs font-extrabold uppercase tracking-widest text-sky-900">Extra info en bijlagen (intern)</h5>
+    <section className="space-y-3 rounded-lg border border-sky-200 bg-sky-50/60 p-3">
+      <h5 className="text-xs font-bold uppercase tracking-widest text-sky-900">Extra info en bijlagen (intern)</h5>
       <div className="space-y-2">
         <textarea
           value={text}
@@ -382,12 +506,12 @@ export function ExtraSpecBox({ order, me, canEdit, canFiles, act, onChanged }: {
           maxLength={3000}
           rows={3}
           placeholder="Extra info voor de werkplaats: afwerking, snijden, kleur, bijzonderheden…"
-          className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-sm disabled:bg-slate-50"
+          className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm disabled:bg-slate-50"
         />
         {canEdit && dirty && (
           <div className="flex gap-2">
             <button type="button" disabled={busy} onClick={save} className={`${btn} bg-sky-700 text-white hover:bg-sky-800`}>Opslaan</button>
-            <button type="button" onClick={() => { setText(saved); setDirty(false); }} className="min-h-[44px] rounded-xl px-3 text-xs font-bold text-slate-500 underline">Annuleren</button>
+            <button type="button" onClick={() => { setText(saved); setDirty(false); }} className="min-h-[40px] rounded-lg px-3 text-xs font-bold text-slate-500 underline">Annuleren</button>
           </div>
         )}
       </div>
@@ -404,8 +528,8 @@ export function ExtraSpecBox({ order, me, canEdit, canFiles, act, onChanged }: {
                   <p className="text-[11px] text-slate-500">{file.label ? `${file.label} · ` : ''}{file.by ? `${file.by} · ` : ''}{formatWhen(file.uploadedAt)}</p>
                 </div>
                 <div className="flex shrink-0 gap-2">
-                  <a href={url} className="inline-flex min-h-[44px] items-center rounded-xl bg-sky-700 px-4 text-sm font-extrabold text-white hover:bg-sky-800">Open</a>
-                  {canFiles && <button type="button" onClick={() => remove(file)} aria-label={`${file.fileName} verwijderen`} className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-600 hover:bg-rose-50">🗑</button>}
+                  <a href={url} className="inline-flex min-h-[40px] items-center rounded-lg bg-sky-700 px-4 text-sm font-bold text-white hover:bg-sky-800">Open</a>
+                  {canFiles && <button type="button" onClick={() => remove(file)} aria-label={`${file.fileName} verwijderen`} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-600 hover:bg-rose-50">🗑</button>}
                 </div>
               </li>
             );
@@ -416,7 +540,7 @@ export function ExtraSpecBox({ order, me, canEdit, canFiles, act, onChanged }: {
       {canFiles && (
         <div className="space-y-2 rounded-lg border border-dashed border-sky-300 bg-white p-2.5">
           <input value={label} onChange={(event) => setLabel(event.target.value)} maxLength={200} placeholder="Korte omschrijving (optioneel), bijvoorbeeld: snijlijn" className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
-          <input ref={inputRef} type="file" multiple accept="application/pdf,image/png,image/jpeg" disabled={busy} onChange={(event) => upload(event.target.files)} className="block w-full text-sm file:mr-3 file:min-h-[44px] file:rounded-xl file:border-0 file:bg-sky-700 file:px-4 file:text-sm file:font-extrabold file:text-white" />
+          <input ref={inputRef} type="file" multiple accept="application/pdf,image/png,image/jpeg" disabled={busy} onChange={(event) => upload(event.target.files)} className="block w-full text-sm file:mr-3 file:min-h-[40px] file:rounded-lg file:border-0 file:bg-sky-700 file:px-4 file:text-sm file:font-bold file:text-white" />
           <p className="text-[11px] text-slate-500">PDF, PNG of JPG, maximaal {MAX_UPLOAD_LABEL} per bestand. De klant ziet deze bijlagen niet.</p>
           {busy && <p className="text-[11px] font-bold text-sky-800">Bezig…</p>}
           {error && <p className="text-[11px] font-bold text-rose-700">{error}</p>}
@@ -435,12 +559,12 @@ export function MyHelpBanner({ orders, me, onOpenOrder, act }: { orders: AnyOrde
   rows.sort((a, b) => Number(b.item.status === 'open') - Number(a.item.status === 'open'));
   return (
     <section className="rounded-2xl border-2 border-indigo-300 bg-indigo-50 p-3" aria-live="polite">
-      <h4 className="text-sm font-extrabold text-indigo-900">🙋 {rows.filter((row) => row.item.status === 'open').length > 0 ? `${me}, collega's vragen om hulp` : `${me}, hier help je mee`}</h4>
+      <h4 className="text-sm font-bold text-indigo-900">🙋 {rows.filter((row) => row.item.status === 'open').length > 0 ? `${me}, collega's vragen om hulp` : `${me}, hier help je mee`}</h4>
       <ul className="mt-2 space-y-2">
         {rows.map(({ order, item }) => (
-          <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-3">
+          <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-3">
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-extrabold text-slate-900">{item.from}: {item.message}</p>
+              <p className="text-sm font-bold text-slate-900">{item.from}: {item.message}</p>
               <button type="button" onClick={() => onOpenOrder(order)} className="text-[11px] font-bold text-indigo-800 underline">Opdracht {order.order_number || order.id} · {order.contact_person || order.clientName}</button>
             </div>
             <div className="flex gap-2">
@@ -477,8 +601,8 @@ export function PrintReadyBox({ order, canFiles, me, onChanged }: { order: AnyOr
     onChanged();
   };
   return (
-    <section className="space-y-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 p-3">
-      <h5 className="text-sm font-extrabold uppercase tracking-wide text-emerald-900">✓ Klaar om te printen</h5>
+    <section className="space-y-2 rounded-lg border-2 border-emerald-400 bg-emerald-50 p-3">
+      <h5 className="text-sm font-bold uppercase tracking-wide text-emerald-900">✓ Klaar om te printen</h5>
       {files.map((file) => {
         const url = `/api/orders/${encodeURIComponent(order.id)}/files/${encodeURIComponent(file.id)}`;
         return (
@@ -486,13 +610,13 @@ export function PrintReadyBox({ order, canFiles, me, onChanged }: { order: AnyOr
             <div className="flex items-center gap-3">
               <FileThumb remoteUrl={url} fileName={file.fileName} fileType={file.fileType} size={56} />
               <div className="min-w-0 flex-1">
-                <p className="break-words text-sm font-extrabold text-slate-900">{file.fileName}</p>
+                <p className="break-words text-sm font-bold text-slate-900">{file.fileName}</p>
                 <p className="text-[11px] text-slate-600">{file.label ? `${file.label} · ` : ''}{file.by ? `${file.by} · ` : ''}{formatWhen(file.uploadedAt)}</p>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <a href={url} className="inline-flex min-h-[48px] items-center rounded-xl bg-emerald-700 px-5 text-sm font-extrabold text-white hover:bg-emerald-800">⬇ Downloaden en printen</a>
-              {canFiles && <button type="button" onClick={() => remove(file)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-600 hover:bg-rose-50">Verwijderen</button>}
+              <a href={url} className="inline-flex min-h-[40px] items-center rounded-lg bg-emerald-700 px-5 text-sm font-bold text-white hover:bg-emerald-800">⬇ Downloaden en printen</a>
+              {canFiles && <button type="button" onClick={() => remove(file)} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-bold text-slate-600 hover:bg-rose-50">Verwijderen</button>}
             </div>
           </div>
         );
@@ -583,8 +707,8 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
   };
 
   return (
-    <section className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <h5 className="text-xs font-extrabold uppercase tracking-widest text-slate-700">Bestanden van de klant</h5>
+    <section className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <h5 className="text-xs font-bold uppercase tracking-widest text-slate-700">Bestanden van de klant</h5>
       <p className="text-[11px] text-slate-500">Stap 1: pre-press check. Stap 2: imposeren. Het originele bestand blijft altijd bewaard.</p>
       {message && <p role="status" className="rounded-lg border border-slate-200 bg-white p-2 text-xs font-semibold text-slate-800">{message}</p>}
       {files.map((file) => {
@@ -600,7 +724,7 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
             <div className="flex items-center gap-3">
               <FileThumb remoteUrl={fileUrl(file.id)} fileName={file.fileName} fileType={file.fileType} size={56} />
               <div className="min-w-0 flex-1">
-                <p className="break-words text-sm font-extrabold text-slate-900" title={file.fileName}>{file.fileName}</p>
+                <p className="break-words text-sm font-bold text-slate-900" title={file.fileName}>{file.fileName}</p>
                 <p className="text-[11px] text-slate-500">
                   {file.productName ? `${file.productName} · ${file.productQuantity} stuks` : file.side === 'back' ? 'Achterzijde' : 'Voorzijde'} · {(file.size / (1024 * 1024)).toFixed(2)} MB · {new Date(file.uploadedAt).toLocaleDateString('nl-NL')}
                 </p>
@@ -610,18 +734,18 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
             <div className={`rounded-lg border p-2.5 text-xs ${prepress ? (prepress.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900') : 'border-rose-200 bg-rose-50 text-rose-900'}`}>
               {prepress ? (
                 <>
-                  <p className="font-extrabold">{prepress.ok ? '✓ Pre-press check gedaan' : '⚠ Pre-press check gedaan, met aandachtspunten'} · {processed ? 'op maat gezet' : 'origineel gebruikt'}</p>
+                  <p className="font-bold">{prepress.ok ? '✓ Pre-press check gedaan' : '⚠ Pre-press check gedaan, met aandachtspunten'} · {processed ? 'op maat gezet' : 'origineel gebruikt'}</p>
                   <p className="mt-0.5">{[prepress.by, formatWhen(prepress.at)].filter(Boolean).join(' · ')}{prepress.note ? ` · ${prepress.note}` : ''}</p>
                 </>
               ) : (
-                <p className="font-extrabold">Nog geen pre-press check. Doe eerst de check, daarna kun je imposeren.</p>
+                <p className="font-bold">Nog geen pre-press check. Doe eerst de check, daarna kun je imposeren.</p>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <label className="flex items-center gap-2 font-bold text-slate-600">
                 Formaat voor de check
-                <select value={choice} onChange={(event) => setSizeChoice((current) => ({ ...current, [file.id]: event.target.value }))} className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-2 text-sm font-bold text-slate-900">
+                <select value={choice} onChange={(event) => setSizeChoice((current) => ({ ...current, [file.id]: event.target.value }))} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2 text-sm font-bold text-slate-900">
                   {known && <option value="order">Zoals in de opdracht ({known.width} × {known.height} mm)</option>}
                   {PAPER_FOR_CHECK.map((item) => <option key={item.id} value={item.id}>{item.id} ({item.width} × {item.height} mm)</option>)}
                 </select>
@@ -629,11 +753,11 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
             </div>
 
             <div className="grid gap-2 sm:grid-cols-3">
-              <button type="button" disabled={!canPrepress || busyId === file.id} onClick={() => startCheck(file, line)} className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-extrabold text-white hover:bg-slate-700 disabled:opacity-50">
+              <button type="button" disabled={!canPrepress || busyId === file.id} onClick={() => startCheck(file, line)} className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-50">
                 {busyId === file.id ? 'Bezig…' : prepress ? '🔍 Check opnieuw' : '🔍 Pre-press check'}
               </button>
-              <button type="button" disabled={!canPrepress || !prepress} onClick={() => setImposeId(file.id)} title={prepress ? '' : 'Doe eerst de pre-press check'} className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#e31c24] px-4 text-sm font-extrabold text-white hover:bg-[#b8141a] disabled:opacity-40">🧩 Imposeren (SRA3)</button>
-              <a href={fileUrl(file.id)} className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50">⬇ Origineel downloaden</a>
+              <button type="button" disabled={!canPrepress || !prepress} onClick={() => setImposeId(file.id)} title={prepress ? '' : 'Doe eerst de pre-press check'} className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-[#e31c24] px-4 text-sm font-bold text-white hover:bg-[#b8141a] disabled:opacity-40">🧩 Imposeren (SRA3)</button>
+              <a href={fileUrl(file.id)} className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 hover:bg-slate-50">⬇ Origineel downloaden</a>
             </div>
             {processed && <a href={fileUrl(processed.id)} className="inline-block text-[11px] font-bold text-slate-700 underline">Op maat gezet bestand downloaden ({processed.fileName})</a>}
             {!canPrepress && <p className="text-[11px] text-slate-500">Check en imposeren mogen alleen met het recht “Pre-press”. Vraag de beheerder.</p>}

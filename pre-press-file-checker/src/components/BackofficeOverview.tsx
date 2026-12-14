@@ -18,7 +18,8 @@ interface BackofficeOverviewProps {
 }
 
 const DONE_STATUS = 'Verzonden';
-const STATUS_FLOW = ['Ingediend', 'In Controle', 'Preflight Goedgekeurd', 'Actie Vereist', 'Offset Ingepland', 'In Druk', 'Afwerking', 'Klaar voor Afhalen', DONE_STATUS];
+const PRODUCTION_STATUSES = ['Preflight Goedgekeurd', 'Offset Ingepland', 'In Druk', 'Afwerking'];
+const STATUS_FLOW = ['Ingediend', 'In Controle', 'Actie Vereist', 'In Druk', 'Klaar voor Afhalen', DONE_STATUS];
 const STATUS_COLOR: Record<string, string> = {
   Ingediend: 'bg-slate-400',
   'In Controle': 'bg-amber-400',
@@ -114,14 +115,14 @@ export default function BackofficeOverview({ orders, branches, isAdmin, onOpenOr
       }))];
 
     const toDo: Row[] = open
-      .filter((order) => ['Ingediend', 'In Controle', 'Preflight Goedgekeurd'].includes(orderStatus(order)))
+      .filter((order) => ['Ingediend', 'In Controle'].includes(orderStatus(order)))
       .map((order) => ({
         order,
-        reason: orderStatus(order) === 'Ingediend' ? 'Nieuw: bestand controleren' : orderStatus(order) === 'In Controle' ? 'In controle: afronden' : 'Goedgekeurd: klaarzetten voor druk',
+        reason: orderStatus(order) === 'Ingediend' ? 'Nieuw: bestand checken' : 'Check: afronden en in productie zetten',
         tone: 'slate' as const,
       }));
 
-    const byStatus = STATUS_FLOW.map((status) => ({ status, count: scoped.filter((order) => orderStatus(order) === status || (status === 'Ingediend' && orderStatus(order) === 'Bestanden Ontvangen')).length }));
+    const byStatus = STATUS_FLOW.map((status) => ({ status, count: scoped.filter((order) => orderStatus(order) === status || (status === 'Ingediend' && orderStatus(order) === 'Bestanden Ontvangen') || (status === 'In Druk' && PRODUCTION_STATUSES.includes(orderStatus(order)))).length }));
     const newToday = scoped.filter((order) => order.createdAt && startOfDay(new Date(order.createdAt)) === today).length;
     const owedTotal = unpaid.reduce((sum, row) => sum + owed(row.order), 0);
     const unassigned = open.filter((order) => !order.assignedStaff).length;

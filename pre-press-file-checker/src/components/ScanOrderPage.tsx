@@ -6,7 +6,9 @@ import { statusLabel, orderLines } from '../utils/statuses';
 type AnyOrder = Record<string, any>;
 
 /** Volgorde van de productiestappen die je vanaf de werkvloer met de telefoon zet. */
-const SCAN_STEPS = ['In Controle', 'Preflight Goedgekeurd', 'In Druk', 'Afwerking', 'Klaar voor Afhalen', 'Verzonden'];
+const SCAN_STEPS = ['In Controle', 'In Druk', 'Klaar voor Afhalen', 'Verzonden'];
+/** Oudere tussenstappen tellen als "In productie". */
+const PRODUCTION_STATUSES = ['Preflight Goedgekeurd', 'Offset Ingepland', 'In Druk', 'Afwerking'];
 
 const orderIdFromPath = () => decodeURIComponent(window.location.pathname.replace(/\/+$/, '').split('/').pop() || '');
 
@@ -88,7 +90,7 @@ export default function ScanOrderPage() {
   }
 
   const current = order.status || 'Ingediend';
-  const currentIndex = SCAN_STEPS.indexOf(current);
+  const currentIndex = SCAN_STEPS.indexOf(PRODUCTION_STATUSES.includes(current) ? 'In Druk' : current);
   const lines = orderLines(order);
 
   return (

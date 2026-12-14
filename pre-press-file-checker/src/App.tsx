@@ -50,10 +50,10 @@ import LiveFilePreview from './components/LiveFilePreview';
 import { FDLogo } from './components/FDLogo';
 import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
-import { CustomerFilesBox, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressMini, ProgressPanel, WhoBadge, WorkTaskBox } from './components/OrderExtras';
+import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
 import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
-import { customerStatusLabel, isOffsetOrder, statusLabel } from './utils/statuses';
-import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_RANK, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
+import { currentStepIndex, customerStatusLabel, isOffsetOrder, statusLabel, statusSteps } from './utils/statuses';
+import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
 const OrderTicketWorkspace = lazy(() => import('./components/OrderTicketWorkspace'));
 const CustomersPanel = lazy(() => import('./components/CustomersPanel'));
 const ReportsPanel = lazy(() => import('./components/ReportsPanel'));
@@ -237,6 +237,8 @@ export default function App() {
   });
   const [branchFilter, setBranchFilter] = useState<string>('Alle');
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
+  /** Opdrachtbon die opnieuw geprint wordt (alleen bekijken en printen). */
+  const [printingOrder, setPrintingOrder] = useState<any | null>(null);
   /** "Herhaal order": nieuwe bon op basis van deze opdracht. */
   const [repeatingOrder, setRepeatingOrder] = useState<any | null>(null);
   /** Afrondchecklist die wacht op afvinken (bij Klaar voor afhalen / Afgerond). */
@@ -349,7 +351,6 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
   };
   type OrderView = 'lopend' | 'actie' | 'klaar' | 'onbetaald' | 'afgerond' | 'alle' | 'nieuw' | 'spoed' | 'offset' | 'vandaag' | 'telaat' | 'wachtklant';
   const [orderView, setOrderView] = useState<OrderView>('lopend');
-  const [nameFilter, setNameFilter] = useState('');
   const [dateField, setDateField] = useState<DateField>('levering');
   const [datePreset, setDatePreset] = useState<DatePreset>('alle');
   const [dateFrom, setDateFrom] = useState('');
@@ -395,7 +396,6 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
     if (view === 'wachtklant') return status === 'Actie Vereist';
     return false;
   };
-  const orderUrgency = (o: any) => URGENCY_RANK[urgencyOf(o).level];
   const [sessionPerms, setSessionPerms] = useState<string[]>([]);
   const [sessionStaffName, setSessionStaffName] = useState('');
   const [loginStaffId, setLoginStaffId] = useState('');
@@ -2843,6 +2843,22 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
           </div>
         </div>
       )}
+      {printingOrder && (
+        <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
+          <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
+            <Suspense fallback={lazyFallback}>
+              <OrderTicketWorkspace
+                key={printingOrder.id}
+                products={STANDARD_PRODUCTS}
+                staff={staffList}
+                printOrder={printingOrder}
+                onPrintClose={() => setPrintingOrder(null)}
+                onViewOrders={() => setPrintingOrder(null)}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
       {editingOrder && (
         <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-900/60 p-3 sm:p-6">
           <div className="mx-auto max-w-6xl rounded-2xl bg-slate-50 p-3 shadow-2xl sm:p-5">
@@ -3834,158 +3850,100 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                 ) : adminSubTab === 'orders' ? (
                   /* ORIGINAL ORDERS LISTING WORKSPACE VIEW */
                   <>
-                    {/* Filter and search bar controls */}
-                    <div className="bg-white p-4 border border-slate-200/80 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 shadow-3xs">
-                  <div className="relative w-full md:w-80">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                    <input
-                      type="text"
-                      placeholder="Zoek op naam, e-mail of order ID..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-hidden focus:ring-1 focus:ring-blue-500 focus:bg-white"
-                    />
-                  </div>
-
-                  <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto select-none">
-                    <span className="text-xs text-slate-400 flex items-center gap-1 mr-1 shrink-0 font-bold font-sans">
-                      <Filter className="w-3 h-3" /> Filter:
-                    </span>
-                    {['All', 'Flyer', 'Poster', 'Sticker', 'Visitekaart', 'Custom'].map((cat) => (
-                      <button
-                        key={cat}
-                        onClick={() => setAdminCategoryFilter(cat)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-all ${
-                          adminCategoryFilter === cat
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/60'
-                        }`}
-                      >
-                        {cat === 'All' ? 'Alle Producten' : cat === 'Visitekaart' ? 'Visitekaarten' : cat}
-                      </button>
-                    ))}
-
-                    {isOwner && (
-                      <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Filter op filiaal" className="ml-1 shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700">
-                        <option value="Alle">Alle filialen</option>
-                        {BRANCHES.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
-                      </select>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={fetchAdminOrders}
-                      disabled={isLoadingOrders}
-                      className="p-1.5 ml-1 bg-slate-50 hover:bg-slate-150 border border-slate-200 rounded-lg shrink-0 transition-all cursor-pointer text-slate-600"
-                      title="Herladen"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingOrders ? 'animate-spin' : ''}`} />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Naam- en datumfilter */}
-                <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 font-sans shadow-3xs">
-                  <label className="min-w-[12rem] flex-1 text-xs font-extrabold text-slate-600">
-                    Klantnaam
-                    <input
-                      type="text"
-                      list="fd-klantnamen"
-                      value={nameFilter}
-                      onChange={(e) => setNameFilter(e.target.value)}
-                      placeholder="Typ een naam…"
-                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-slate-400"
-                    />
-                    <datalist id="fd-klantnamen">
-                      {Array.from(new Set<string>(orders.map((o) => String(o.clientName || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'nl')).slice(0, 300).map((name) => <option key={name} value={name} />)}
-                    </datalist>
-                  </label>
-                  <label className="text-xs font-extrabold text-slate-600">
-                    Datum van
-                    <select value={dateField} onChange={(e) => { setDateField(e.target.value as DateField); if (e.target.value === 'besteld' && datePreset === 'telaat') setDatePreset('alle'); }} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800">
-                      <option value="levering">Leverdatum</option>
-                      <option value="besteld">Besteldatum</option>
-                    </select>
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {([
-                      ['alle', 'Alle data'],
-                      ['vandaag', 'Vandaag'],
-                      ['morgen', 'Morgen'],
-                      ['week', 'Deze week'],
-                      ...(dateField === 'levering' ? [['telaat', 'Te laat']] : []),
-                      ['periode', 'Periode…'],
-                    ] as Array<[DatePreset, string]>).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setDatePreset(key)}
-                        className={`min-h-[44px] rounded-xl border px-3 text-sm font-extrabold active:scale-[0.98] ${datePreset === key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {datePreset === 'periode' && (
-                    <div className="flex items-end gap-2">
-                      <label className="text-xs font-extrabold text-slate-600">Van<input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 px-2 text-sm" /></label>
-                      <label className="text-xs font-extrabold text-slate-600">Tot en met<input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="mt-1 block min-h-[44px] rounded-xl border border-slate-200 px-2 text-sm" /></label>
+                    {/* Eén filterbalk: zoeken, datum, soort product en de lijsten */}
+                    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 font-sans">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative min-w-[14rem] flex-1">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            aria-label="Zoek op klantnaam, e-mail of ordernummer"
+                            placeholder="Zoek op klantnaam, e-mail of ordernummer"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-slate-400"
+                          />
+                        </div>
+                        <select value={dateField} onChange={(e) => { setDateField(e.target.value as DateField); if (e.target.value === 'besteld' && datePreset === 'telaat') setDatePreset('alle'); }} aria-label="Welke datum" className="h-10 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800">
+                          <option value="levering">Leverdatum</option>
+                          <option value="besteld">Besteldatum</option>
+                        </select>
+                        <select value={datePreset} onChange={(e) => setDatePreset(e.target.value as DatePreset)} aria-label="Datumfilter" className={`h-10 rounded-lg border px-2 text-sm font-semibold ${datePreset === 'alle' ? 'border-slate-200 bg-white text-slate-800' : 'border-slate-900 bg-slate-900 text-white'}`}>
+                          <option value="alle">Alle data</option>
+                          <option value="vandaag">Vandaag</option>
+                          <option value="morgen">Morgen</option>
+                          <option value="week">Deze week</option>
+                          {dateField === 'levering' && <option value="telaat">Te laat</option>}
+                          <option value="periode">Periode…</option>
+                        </select>
+                        {datePreset === 'periode' && (
+                          <>
+                            <input type="date" aria-label="Van" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="h-10 rounded-lg border border-slate-200 px-2 text-sm" />
+                            <input type="date" aria-label="Tot en met" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="h-10 rounded-lg border border-slate-200 px-2 text-sm" />
+                          </>
+                        )}
+                        {(() => {
+                          const lateCount = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, 'telaat')).length;
+                          if (!lateCount || datePreset === 'telaat') return null;
+                          return (
+                            <button type="button" onClick={() => { setDateField('levering'); setDatePreset('telaat'); setOrderView('lopend'); }} className="h-10 rounded-lg bg-red-600 px-3 text-sm font-bold text-white hover:bg-red-700">
+                              {lateCount} te laat
+                            </button>
+                          );
+                        })()}
+                        <select value={adminCategoryFilter} onChange={(e) => setAdminCategoryFilter(e.target.value)} aria-label="Soort product" className="h-10 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800">
+                          {['All', 'Flyer', 'Poster', 'Sticker', 'Visitekaart', 'Custom'].map((cat) => (
+                            <option key={cat} value={cat}>{cat === 'All' ? 'Alle producten' : cat === 'Visitekaart' ? 'Visitekaarten' : cat}</option>
+                          ))}
+                        </select>
+                        {isOwner && (
+                          <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} aria-label="Filter op filiaal" className="h-10 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800">
+                            <option value="Alle">Alle filialen</option>
+                            {BRANCHES.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
+                          </select>
+                        )}
+                        {(searchQuery || datePreset !== 'alle' || adminCategoryFilter !== 'All' || orderView !== 'lopend') && (
+                          <button type="button" onClick={() => { setSearchQuery(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); setAdminCategoryFilter('All'); setOrderView('lopend'); }} className="h-10 px-2 text-sm font-semibold text-slate-500 underline hover:text-slate-900">
+                            Filters wissen
+                          </button>
+                        )}
+                        <button type="button" onClick={fetchAdminOrders} disabled={isLoadingOrders} aria-label="Herladen" title="Herladen" className="ml-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+                          <RefreshCw className={`h-4 w-4 ${isLoadingOrders ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 select-none">
+                        {([
+                          ['lopend', 'Lopend', 'bg-slate-100 text-slate-600'],
+                          ['nieuw', 'Nieuw', 'bg-sky-600 text-white'],
+                          ['spoed', 'Ultraspoed', 'bg-fuchsia-600 text-white'],
+                          ['offset', 'Offset inplannen', 'bg-red-600 text-white'],
+                          ['wachtklant', 'Wacht op klant', 'bg-rose-600 text-white'],
+                          ['klaar', 'Ligt klaar', 'bg-sky-600 text-white'],
+                          ['onbetaald', 'Onbetaald', 'bg-slate-100 text-slate-600'],
+                          ['afgerond', 'Afgerond', 'bg-slate-100 text-slate-600'],
+                          ['alle', 'Alles', 'bg-slate-100 text-slate-600'],
+                        ] as Array<[OrderView, string, string]>).map(([key, label, tone]) => {
+                          const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, key)).length;
+                          const active = orderView === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setOrderView(key)}
+                              aria-pressed={active}
+                              className={`flex h-9 items-center gap-2 rounded-lg border px-3 text-sm font-semibold transition-colors ${active ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
+                            >
+                              {label}
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${active ? 'bg-white/20 text-white' : count > 0 ? tone : 'bg-slate-100 text-slate-400'}`}>{count}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
-                  {(nameFilter || datePreset !== 'alle') && (
-                    <button type="button" onClick={() => { setNameFilter(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); }} className="min-h-[44px] rounded-xl px-3 text-sm font-bold text-slate-500 underline hover:text-slate-900">
-                      Filters wissen
-                    </button>
-                  )}
-                </div>
 
-                {/* Tegels: wat moet er nu gebeuren */}
-                <div className="grid grid-cols-2 gap-2 select-none font-sans sm:grid-cols-4 xl:grid-cols-7">
-                  {([
-                    ['nieuw', '🆕', 'Nieuw binnen', 'border-sky-300 bg-sky-50 text-sky-950'],
-                    ['spoed', '⚡', 'Ultraspoed', 'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-950'],
-                    ['offset', '🖨', 'Offset inplannen', 'border-red-300 bg-red-50 text-red-950'],
-                    ['vandaag', '⏰', 'Vandaag klaar', 'border-orange-300 bg-orange-50 text-orange-950'],
-                    ['telaat', '🔴', 'Te laat', 'border-red-300 bg-red-50 text-red-950'],
-                    ['wachtklant', '⏸', 'Wacht op klant', 'border-rose-300 bg-rose-50 text-rose-950'],
-                    ['klaar', '📦', 'Ligt klaar', 'border-sky-300 bg-sky-50 text-sky-950'],
-                  ] as Array<[OrderView, string, string, string]>).map(([key, icon, label, tone]) => {
-                    const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, key)).length;
-                    const active = orderView === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setOrderView(active ? 'lopend' : key)}
-                        aria-pressed={active}
-                        className={`flex min-h-[76px] flex-col items-start justify-between rounded-2xl border-2 p-3 text-left transition-all active:scale-[0.98] ${active ? 'border-slate-900 bg-slate-900 text-white shadow-md' : count > 0 ? tone : 'border-slate-200 bg-white text-slate-400'}`}
-                      >
-                        <span className="text-sm font-extrabold">{icon} {label}</span>
-                        <span className="font-mono text-3xl font-black leading-none">{count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Lijsten */}
-                <div className="flex flex-wrap gap-2 select-none font-sans">
-                  {([
-                    ['lopend', 'Lopend'],
-                    ['actie', 'Actie nodig'],
-                    ['onbetaald', 'Onbetaald'],
-                    ['afgerond', 'Afgerond'],
-                    ['alle', 'Alles'],
-                  ] as Array<[OrderView, string]>).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setOrderView(key)}
-                      className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold transition-all active:scale-[0.98] ${orderView === key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-                    >
-                      {label} <span className={`ml-1 rounded-full px-2 py-0.5 font-mono text-xs ${orderView === key ? 'bg-white/20' : 'bg-slate-100 text-slate-600'}`}>{orders.filter((o) => matchesOrderView(o, key)).length}</span>
-                    </button>
-                  ))}
-                </div>
+                    <p className="flex flex-wrap items-baseline justify-between gap-2 px-1 font-sans text-xs text-slate-500">
+                      <span>Gesorteerd op besteldatum, nieuwste bovenaan</span>
+                    </p>
 
                 {/* Order Cards Flow */}
                 {isLoadingOrders ? (
@@ -4002,7 +3960,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     {orders
                       .filter((o) => {
                         const sq = searchQuery.toLowerCase();
@@ -4020,22 +3978,14 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                           (o.selectedProductCategory?.toLowerCase() === adminCategoryFilter.toLowerCase());
 
                         const matchesBranch = branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter;
-                        const nq = nameFilter.trim().toLowerCase();
-                        const matchesName = !nq || String(o.clientName || '').toLowerCase().includes(nq) || String(o.contact_person || '').toLowerCase().includes(nq);
                         const matchesDate = matchesDateFilter(o, dateField, datePreset, dateFrom, dateTo);
 
-                        return matchesSearch && matchesCategory && matchesBranch && matchesName && matchesDate && (sq || nq ? true : matchesOrderView(o, orderView));
+                        return matchesSearch && matchesCategory && matchesBranch && matchesDate && (sq ? true : matchesOrderView(o, orderView));
                       })
-                      .sort((a, b) => orderUrgency(a) - orderUrgency(b) || String(a.delivery_date || '9999').localeCompare(String(b.delivery_date || '9999')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+                      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
                       .map((order) => {
                         const createDate = new Date(order.createdAt || Date.now());
-                        const formattedDate = createDate.toLocaleDateString('nl-NL', {
-                          day: 'numeric',
-                          month: 'long',
-                          year: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit'
-                        });
+                        const formattedDate = createDate.toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
                         let ticketLines: {
                           description: string;
                           quantity: number;
@@ -4064,13 +4014,43 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                         const isOrderExpanded = expandedOrderIds.has(order.id);
                         const urgency = urgencyOf(order);
                         const urgencyStyle = URGENCY_STYLE[urgency.level];
-                        const showNewBadge = isNewOrder(order) && !seenOrders.has(order.id);
                         const orderIsDone = (order.status || 'Ingediend') === 'Verzonden';
+                        const cardSides = order.order_type === 'opdrachtbon'
+                          ? (ticketLines.some((line) => line.printSides === 'double') ? 'double' : ticketLines.some((line) => line.printSides === 'single') ? 'single' : '')
+                          : (order.printSides || '');
+                        const cardStep = currentStepIndex(order);
+                        const cardWaiting = (order.status || 'Ingediend') === 'Actie Vereist';
+                        const cardBranch = order.branch || 'Amsterdam';
+                        const cardCanManage = isOwner || cardBranch === sessionBranch;
+                        const cardShared: string[] = Array.isArray(order.sharedWith) ? order.sharedWith : [];
+                        const cardFiles: any[] = Array.isArray(order.customerFiles) ? order.customerFiles : [];
+                        const saveCardToComputer = async () => {
+                          setSavingOrderId(order.id);
+                          try {
+                            const result = await saveOrderToComputer(order, can('bestanden'));
+                            if (result) {
+                              window.alert(
+                                (result.mode === 'map'
+                                  ? `Map "${result.folderName}" is opgeslagen met ${result.fileCount} bestand${result.fileCount === 1 ? '' : 'en'}.`
+                                  : `"${result.folderName}.zip" is gedownload. Pak het uit om de map te krijgen.`)
+                                + (result.failed.length ? `\n\nNiet gelukt: ${result.failed.join(', ')}` : '')
+                              );
+                            }
+                          } catch (error) {
+                            console.error('Opslaan op computer mislukt:', error);
+                            window.alert('Opslaan op de computer is mislukt. Probeer het opnieuw.');
+                          } finally {
+                            setSavingOrderId(null);
+                          }
+                        };
+                        const cardStatus = (order.status || 'Ingediend') === 'Actie Vereist'
+                          ? { label: 'Wacht op klant', tone: 'bg-rose-600 text-white' }
+                          : { label: statusSteps(order)[cardStep].label, tone: ['bg-sky-700 text-white', 'bg-slate-900 text-white', 'bg-indigo-100 text-indigo-950', 'bg-emerald-700 text-white', 'bg-slate-200 text-slate-700'][cardStep] };
 
                         return (
                           <div
                             key={order.id}
-                            className={`border border-slate-200 ${urgencyStyle.card} rounded-2xl shadow-sm overflow-hidden hover:shadow-md transition-all`}
+                            className={`border border-slate-200 ${urgencyStyle.card} rounded-xl overflow-hidden`}
                           >
                             {/* Order Header banner */}
                             <div
@@ -4098,124 +4078,96 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                   });
                                 }
                               }}
-                              className="border-b border-slate-100 px-4 py-3 flex items-center justify-between flex-wrap gap-3 cursor-pointer hover:bg-white/60 select-none"
+                              className={`flex cursor-pointer select-none flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 hover:bg-slate-50 ${isOrderExpanded ? 'border-b border-slate-200' : ''}`}
                             >
-                              <div className="flex min-w-0 items-center gap-3">
-                                <span className="shrink-0 font-black text-xs tracking-wide text-white font-mono bg-brand-red px-2.5 py-1 rounded-md">
-                                  {order.id}
-                                </span>
-                                <span className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-700">
-                                  {order.branch || 'Amsterdam'}
-                                  {sessionRole === 'branch' && (order.branch || 'Amsterdam') !== sessionBranch ? ' · gedeeld' : ''}
+                              <div className="min-w-0 flex-1 basis-72">
+                                <h4 className="truncate text-base font-bold leading-snug text-slate-950">{order.clientName || 'Klant onbekend'}</h4>
+                                <p className="truncate text-sm font-medium leading-snug text-slate-800">
+                                  {order.order_type === 'opdrachtbon' && ticketLines.length
+                                    ? ticketLines.map((line) => `${line.quantity}× ${line.description}`).join(', ')
+                                    : `${order.clientQuantity || 100}× ${order.selectedProductName || order.selectedProductCategory || 'Product niet opgegeven'}`}
+                                  {cardSides ? <span className="text-slate-500">{cardSides === 'double' ? ' · dubbelzijdig' : ' · enkelzijdig'}</span> : null}
+                                </p>
+                                <p className="truncate text-xs leading-snug text-slate-500">
+                                  {order.order_number || order.id} · {order.branch || 'Amsterdam'}
+                                  {sessionRole === 'branch' && (order.branch || 'Amsterdam') !== sessionBranch ? ' (gedeeld)' : ''}
                                   {Array.isArray(order.sharedWith) && order.sharedWith.length > 0 ? ` → ${order.sharedWith.join(', ')}` : ''}
-                                </span>
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className={`rounded-lg px-2.5 py-1 text-sm font-black ${urgencyStyle.pill}`}>{urgency.label}</span>
-                                    {urgency.detail && <span className="text-xs font-bold text-slate-600">{urgency.detail}</span>}
-                                    {showNewBadge && <span className="rounded-lg bg-sky-600 px-2 py-1 text-xs font-black text-white">● NIEUW</span>}
-                                    {order.rush && urgency.level !== 'rush' && urgency.level !== 'late' && !orderIsDone && <span className="rounded-lg bg-fuchsia-600 px-2 py-1 text-xs font-black text-white">⚡ ULTRASPOED</span>}
-                                    {isOffsetOrder(order) && <span className="rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-1 text-xs font-black text-indigo-900">OFFSET</span>}
-                                  </div>
-                                  <h4 className="truncate text-xl font-black leading-tight text-slate-950 sm:text-2xl">{order.clientName || 'Klant onbekend'}</h4>
-                                  <p className="text-base font-bold leading-snug text-slate-800">
-                                    {order.order_type === 'opdrachtbon' && ticketLines.length
-                                      ? ticketLines.map((line) => `${line.quantity}× ${line.description}`).join(', ')
-                                      : `${order.clientQuantity || 100}× ${order.selectedProductName || order.selectedProductCategory || 'Product niet opgegeven'}`}
-                                  </p>
-                                  <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 font-mono">
-                                    <Clock className="w-3 h-3 text-slate-400" />
-                                    {formattedDate}
-                                  </span>
-                                  <ProgressMini order={order} />
-                                </div>
+                                  {' · besteld '}{formattedDate}
+                                  {urgency.detail && !orderIsDone ? ` · ${urgency.detail}` : ''}
+                                </p>
                               </div>
 
-                              <div className="flex items-center gap-2">
-                                {(() => {
-                                  const sides = order.order_type === 'opdrachtbon'
-                                    ? (ticketLines.some((line) => line.printSides === 'double') ? 'double' : ticketLines.some((line) => line.printSides === 'single') ? 'single' : '')
-                                    : (order.printSides || '');
-                                  if (!sides) return null;
-                                  return (
-                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${sides === 'double' ? 'bg-rose-50 text-rose-800 border-rose-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-                                      {sides === 'double' ? '↕ DUBBELZIJDIG' : '↑ ENKELZIJDIG'}
-                                    </span>
-                                  );
-                                })()}
-
-                                <span className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-bold text-brand-red">
-                                  {isOrderExpanded ? 'Inklappen' : 'Alles bekijken'}
-                                  <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isOrderExpanded ? 'rotate-180' : ''}`} />
+                              <div className="flex flex-wrap items-center gap-2">
+                                {order.rush && urgency.level !== 'rush' && urgency.level !== 'late' && !orderIsDone && <span className="rounded-md bg-fuchsia-600 px-2 py-0.5 text-xs font-bold text-white">⚡ Ultraspoed</span>}
+                                {isOffsetOrder(order) && urgency.level !== 'offset' && <span className="rounded-md border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-900">Offset</span>}
+                                {!orderIsDone && <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${urgencyStyle.pill}`}>{urgency.label}</span>}
+                                <span className="hidden lg:block"><ProgressMini order={order} compact /></span>
+                                <span className={`min-w-[7rem] rounded-lg px-3 py-1.5 text-center text-sm font-bold ${cardStatus.tone}`}>{cardStatus.label}</span>
+                                <span className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500" aria-hidden="true">
+                                  <ChevronDown className={`h-4 w-4 transition-transform ${isOrderExpanded ? 'rotate-180' : ''}`} />
                                 </span>
-
                                 {isOwner && <button
                                   type="button"
                                   onClick={(event) => { event.stopPropagation(); handleDeleteOrder(order.id); }}
-                                  className="p-1.5 bg-white border border-slate-200 hover:bg-rose-50 hover:border-rose-200 text-slate-500 hover:text-brand-red rounded-lg transition-colors cursor-pointer"
-                                  title="Bestelling Verwijderen"
+                                  className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-brand-red"
+                                  title="Bestelling verwijderen"
+                                  aria-label="Bestelling verwijderen"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="h-4 w-4" />
                                 </button>}
                               </div>
                             </div>
 
-                            {/* Grote statusbalk: wat het is, waar het staat, wat er nog moet */}
-                            <OrderStatusBar order={order} canEdit={can('status_wijzigen')} act={(body) => { markSeen(order.id); return putOrder(order.id, body); }} onComplete={() => completeOrder(order)} onAskCustomer={() => setMessageOpen({ id: order.id, mode: 'klant' })} />
+                            {isOrderExpanded && (
+                              <div id={`order-details-${order.id}`}>
 
-                            {/* Wat moet er gebeuren + knop Gedaan (los van Opdracht afgerond) */}
-                            <WorkTaskBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen') && (order.status || 'Ingediend') !== 'Verzonden'} act={(body) => putOrder(order.id, body)} />
+                            {/* Status: vijf stappen en de volgende stap */}
+                            <OrderStatusBar order={order} canEdit={can('status_wijzigen')} act={(body) => { markSeen(order.id); return putOrder(order.id, body); }} onComplete={() => completeOrder(order)} />
 
-                            {/* Snelle acties: groot en met één tik */}
-                            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3 font-sans">
-                              <WhoBadge order={order} me={sessionRole === 'branch' ? currentPerson : ''} canAssign={can('status_wijzigen')} onAssign={(name) => handleAssignStaff(order.id, name)} staff={staffList.filter((m) => !m.branch || m.branch === (order.branch || 'Amsterdam')).map((m) => String(m.name))} />
+                            {/* Acties: gegroepeerd in uitklapknoppen */}
+                            <div onClick={(event) => event.stopPropagation()} className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2.5 font-sans">
                               {can('status_wijzigen') && (
-                                <>
-                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'klant' ? null : { id: order.id, mode: 'klant' })} className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'klant' ? 'border-sky-700 bg-sky-700 text-white' : 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'}`}>
-                                    💬 Bericht aan klant
-                                  </button>
-                                  <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'intern' ? null : { id: order.id, mode: 'intern' })} className={`min-h-[48px] rounded-xl border px-4 text-sm font-extrabold active:scale-[0.98] ${messageOpen?.id === order.id && messageOpen.mode === 'intern' ? 'border-amber-600 bg-amber-600 text-white' : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'}`}>
-                                    🔒 Interne notitie
-                                  </button>
-                                </>
+                                <ActionMenu
+                                  label="Klant"
+                                  items={[
+                                    cardWaiting
+                                      ? { label: 'Klant heeft gereageerd', tone: 'rose', onClick: () => { void putOrder(order.id, { status: 'In Controle' }); } }
+                                      : { label: 'Wacht op klant', tone: 'rose', hidden: orderIsDone, onClick: async () => { if (await putOrder(order.id, { status: 'Actie Vereist' })) setMessageOpen({ id: order.id, mode: 'klant' }); } },
+                                    { label: 'Bericht aan klant', onClick: () => setMessageOpen({ id: order.id, mode: 'klant' }) },
+                                    { label: 'Klant gebeld', onClick: () => logCustomerCall(order) },
+                                    { label: 'Klaar en klant mailen', hidden: cardStep !== 2 || cardWaiting, onClick: () => markReadyAndMail(order) },
+                                  ]}
+                                />
                               )}
-                              {['In Druk', 'Afwerking', 'Offset Ingepland', 'Preflight Goedgekeurd'].includes(order.status || 'Ingediend') && can('status_wijzigen') && (
-                                <button
-                                  type="button"
-                                  onClick={() => markReadyAndMail(order)}
-                                  className="min-h-[48px] rounded-xl bg-emerald-700 px-4 text-sm font-extrabold text-white hover:bg-emerald-800 active:scale-[0.98]"
-                                >
-                                  ✉ Klaar + klant mailen
-                                </button>
-                              )}
+                              <ActionMenu
+                                label="Printen"
+                                items={[
+                                  { label: 'Print bon', hidden: order.order_type !== 'opdrachtbon', onClick: () => setPrintingOrder(order) },
+                                  { label: 'Label printen', onClick: () => printOrderLabel(order) },
+                                  { label: 'Klaar bon printen', onClick: () => { void printReadySlip(order); } },
+                                  { label: 'Werkbon printen', onClick: () => { void printWorkTicket(order); } },
+                                ]}
+                              />
                               {can('status_wijzigen') && (
-                                <button type="button" onClick={() => logCustomerCall(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
-                                  📞 Klant gebeld
+                                <button type="button" onClick={() => setMessageOpen(messageOpen?.id === order.id && messageOpen.mode === 'intern' ? null : { id: order.id, mode: 'intern' })} className={`min-h-[40px] rounded-lg border px-3 text-sm font-semibold ${messageOpen?.id === order.id && messageOpen.mode === 'intern' ? 'border-amber-600 bg-amber-600 text-white' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}>
+                                  Interne notitie
                                 </button>
                               )}
-                              <button type="button" onClick={() => printOrderLabel(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
-                                🏷 Label printen
-                              </button>
-                              <button type="button" onClick={() => printReadySlip(order)} className="min-h-[48px] rounded-xl border border-emerald-300 bg-emerald-50 px-4 text-sm font-extrabold text-emerald-900 hover:bg-emerald-100 active:scale-[0.98]">
-                                ✅ Klaar bon printen
-                              </button>
-                              <button type="button" onClick={() => printWorkTicket(order)} className="min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-800 hover:bg-slate-50 active:scale-[0.98]">
-                                🧾 Werkbon printen
-                              </button>
-                              {can('status_wijzigen') && (
-                                <button type="button" onClick={() => setReprintOrder(order)} className="min-h-[48px] rounded-xl border border-orange-300 bg-orange-50 px-4 text-sm font-extrabold text-orange-900 hover:bg-orange-100 active:scale-[0.98]">
-                                  ⚠ Herdruk / klacht
+                              <ActionMenu
+                                label="Meer"
+                                items={[
+                                  { label: 'Bon aanpassen', hidden: !(order.order_type === 'opdrachtbon' && cardCanManage && can('bon_aanpassen')), onClick: () => setEditingOrder(order) },
+                                  { label: savingOrderId === order.id ? 'Bezig met opslaan…' : 'Opslaan op computer', onClick: () => { void saveCardToComputer(); } },
+                                  { label: 'Herhaal order', hidden: !(order.order_type === 'opdrachtbon' && can('bon_maken')), onClick: () => setRepeatingOrder(order) },
+                                  { label: 'Herdruk of klacht', hidden: !can('status_wijzigen'), onClick: () => setReprintOrder(order) },
+                                  { label: 'Heropenen', hidden: !(orderIsDone && can('status_wijzigen')), onClick: () => reopenOrder(order) },
+                                ]}
+                              />
+                              {can('status_wijzigen') && !orderIsDone && (
+                                <button type="button" onClick={() => completeOrder(order)} className="ml-auto min-h-[40px] rounded-lg bg-emerald-700 px-3 text-sm font-bold text-white hover:bg-emerald-800 active:scale-[0.98]">
+                                  Opdracht afgerond
                                 </button>
                               )}
-                              {can('status_wijzigen') && ((order.status || 'Ingediend') === 'Verzonden' ? (
-                                <button type="button" onClick={() => reopenOrder(order)} className="ml-auto min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-extrabold text-slate-700 hover:bg-slate-50 active:scale-[0.98]">
-                                  ↺ Heropenen
-                                </button>
-                              ) : (
-                                <button type="button" onClick={() => completeOrder(order)} className="ml-auto min-h-[48px] rounded-xl bg-emerald-600 px-5 text-sm font-black text-white shadow-sm hover:bg-emerald-700 active:scale-[0.98]">
-                                  ✔ Opdracht afgerond
-                                </button>
-                              ))}
                             </div>
 
                             <ReprintList order={order} onRemove={isOwner ? (id) => { if (window.confirm('Deze registratie verwijderen?')) putOrder(order.id, { reprintRemove: id }); } : undefined} />
@@ -4231,349 +4183,103 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                               />
                             )}
 
-                            {isOrderExpanded && (
-                              <div id={`order-details-${order.id}`}>
-                            <div className="grid gap-4 border-b border-slate-100 bg-slate-50/40 p-6 pb-5 lg:grid-cols-2">
-                              <ProgressPanel order={order} />
-                              <HelpRequestBox order={order} staff={staffList} me={sessionRole === 'branch' ? currentPerson : ''} isAdmin={isOwner} canAsk={can('status_wijzigen') && (isOwner || Boolean(currentPerson))} act={(body) => putOrder(order.id, body)} />
-                            </div>
-                            {/* Order Details Grid layout */}
-                            <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-                              {/* Left Info Column: Client Info */}
-                              <div className="lg:col-span-4 space-y-4 border-r border-slate-100 pr-0 lg:pr-6">
-                                <h5 className="text-xs font-extrabold uppercase tracking-widest text-slate-400 font-sans flex items-center gap-1.5">
-                                  <User className="w-3.5 h-3.5 text-slate-400" /> Klantgegevens
-                                </h5>
+                            <div className="grid grid-cols-1 font-sans lg:grid-cols-12">
+                              {/* Links: het werk */}
+                              <div className="min-w-0 lg:col-span-8 lg:border-r lg:border-slate-200">
+                                <WorkTaskBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen') && !orderIsDone} act={(body) => putOrder(order.id, body)} />
+                                <section className="border-b border-slate-200 px-4 py-3.5">
+                                  <ProgressChecklist order={order} />
+                                </section>
 
-                                <div className="space-y-3 text-xs">
-                                  <div className="space-y-0.5 bg-slate-50 p-2.5 rounded-xl">
-                                    <span className="text-[10px] uppercase font-bold text-slate-400">Naam / Bedrijfsnaam</span>
-                                    <p className="font-bold text-slate-800">{order.clientName}</p>
-                                  </div>
-
-                                  <div className="space-y-0.5 bg-slate-50 p-2.5 rounded-xl">
-                                    <span className="text-[10px] uppercase font-bold text-slate-400">E-mailadres</span>
-                                    <a href={`mailto:${order.clientEmail}`} className="block font-bold text-blue-700 hover:underline">
-                                      {order.clientEmail}
-                                    </a>
-                                  </div>
-
-                                  <div className="space-y-0.5 bg-slate-50 p-2.5 rounded-xl">
-                                    <span className="text-[10px] uppercase font-bold text-slate-400">Telefoonnummer</span>
-                                    <p className="font-bold text-slate-800">{order.clientPhone}</p>
-                                  </div>
-
-                                  {order.clientReference && (
-                                    <div className="space-y-0.5 bg-slate-50 p-2.5 rounded-xl border border-slate-200/50">
-                                      <span className="text-[10px] uppercase font-bold text-slate-400">Referentienummer</span>
-                                      <p className="font-mono font-bold text-slate-800">{order.clientReference}</p>
-                                    </div>
-                                  )}
-
-                                  <div className="space-y-0.5 bg-slate-50 p-2.5 rounded-xl block">
-                                    <span className="text-[10px] uppercase font-bold text-slate-400">Aantal / Oplage</span>
-                                    <p className="font-bold text-slate-800">{order.clientQuantity ? `${order.clientQuantity} stuks` : '100 stuks (Standaard)'}</p>
-                                  </div>
-
-                                  {(() => {
-                                    const ownBranch = order.branch || 'Amsterdam';
-                                    const canManage = isOwner || ownBranch === sessionBranch;
-                                    const shared: string[] = Array.isArray(order.sharedWith) ? order.sharedWith : [];
-                                    return (
-                                      <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                          <span className="text-[10px] uppercase font-bold text-slate-500">Filiaal: <strong className="text-slate-800">{ownBranch}</strong></span>
-                                          {isOwner && (
-                                            <select value={ownBranch} onChange={(e) => handleOrderBranchChange(order.id, { moveToBranch: e.target.value })} aria-label="Opdracht verplaatsen naar filiaal" className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-bold">
-                                              {BRANCHES.map((branch) => <option key={branch} value={branch}>Verplaats naar {branch}</option>)}
-                                            </select>
-                                          )}
-                                        </div>
-                                        <div className="space-y-1">
-                                          <span className="text-[10px] uppercase font-bold text-slate-500">Delen met andere filialen</span>
-                                          <div className="flex flex-wrap gap-2">
-                                            {BRANCHES.filter((branch) => branch !== ownBranch).map((branch) => (
-                                              <label key={branch} className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-bold ${shared.includes(branch) ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-slate-200 text-slate-600'}`}>
-                                                <input
-                                                  type="checkbox"
-                                                  disabled={!canManage}
-                                                  checked={shared.includes(branch)}
-                                                  onChange={(e) => handleOrderBranchChange(order.id, { sharedWith: e.target.checked ? [...shared, branch] : shared.filter((item) => item !== branch) })}
-                                                  className="h-3.5 w-3.5 accent-emerald-700"
-                                                />
-                                                {branch}
-                                              </label>
-                                            ))}
-                                          </div>
-                                          <p className="text-[10px] text-slate-400">{canManage ? 'Alleen de aangevinkte filialen kunnen deze opdracht zien.' : `Deze opdracht is door ${ownBranch} met jouw filiaal gedeeld.`}</p>
-                                        </div>
-                                        <button
-                                          type="button"
-                                          disabled={savingOrderId === order.id}
-                                          onClick={async () => {
-                                            setSavingOrderId(order.id);
-                                            try {
-                                              const result = await saveOrderToComputer(order, can('bestanden'));
-                                              if (result) {
-                                                window.alert(
-                                                  result.mode === 'map'
-                                                    ? `Map "${result.folderName}" is opgeslagen met ${result.fileCount} bestand${result.fileCount === 1 ? '' : 'en'}.`
-                                                    : `"${result.folderName}.zip" is gedownload. Pak het uit om de map te krijgen.`
-                                                  + (result.failed.length ? `\n\nNiet gelukt: ${result.failed.join(', ')}` : '')
-                                                );
-                                              }
-                                            } catch (error) {
-                                              console.error('Opslaan op computer mislukt:', error);
-                                              window.alert('Opslaan op de computer is mislukt. Probeer het opnieuw.');
-                                            } finally {
-                                              setSavingOrderId(null);
-                                            }
-                                          }}
-                                          className="min-h-[48px] rounded-xl bg-emerald-700 px-4 text-sm font-extrabold text-white hover:bg-emerald-800 disabled:opacity-60"
-                                        >
-                                          {savingOrderId === order.id ? 'Bezig met opslaan…' : '💾 Opslaan op computer'}
-                                        </button>
-                                        {order.order_type === 'opdrachtbon' && canManage && can('bon_aanpassen') && (
-                                          <button type="button" onClick={() => setEditingOrder(order)} className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-700">
-                                            Bon aanpassen
-                                          </button>
-                                        )}
-                                        {order.order_type === 'opdrachtbon' && can('bon_maken') && (
-                                          <button type="button" onClick={() => setRepeatingOrder(order)} title="Nieuwe bon met dezelfde klant, producten en bestanden" className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-50">
-                                            ↻ Herhaal order
-                                          </button>
-                                        )}
-                                      </div>
-                                    );
-                                  })()}
-
-                                  {order.order_type === 'opdrachtbon' && (
-                                    <div className="space-y-2 rounded-xl border border-rose-100 bg-rose-50/50 p-3">
-                                      <div>
-                                        <span className="text-[10px] uppercase font-bold text-rose-700">Opdrachtbon</span>
-                                        <p className="font-mono font-bold text-slate-800">{order.order_number || order.id}</p>
-                                      </div>
-                                      {order.contact_person && <p className="text-slate-700">Contact: <strong>{order.contact_person}</strong></p>}
-                                      {(order.client_address || order.client_postcode_city) && (
-                                        <p className="break-words text-slate-600">Adres: {[order.client_address, order.client_postcode_city].filter(Boolean).join(', ')}</p>
-                                      )}
-                                      {order.assisted_by && <p className="text-slate-700">Geholpen door: <strong>{order.assisted_by}</strong></p>}
-                                      <p className="text-slate-700">
-                                        Levering: <strong>{order.delivery_method || 'Afhalen'}</strong>
-                                        {order.delivery_date ? ` · ${order.delivery_date}` : ''}
-                                      </p>
-                                      {order.delivery_address && <p className="break-words text-slate-600">{order.delivery_address}</p>}
-                                      <p className="text-slate-700">
-                                        Totaal: <strong>{Number(order.grand_total || 0).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}</strong>
-                                        {' · '}Openstaand: <strong>{Number(order.remaining || 0).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}</strong>
-                                      </p>
-                                      <div className="space-y-2 rounded-md border border-rose-100 bg-white p-2">
-                                        <p className="text-slate-700">
-                                          Betaling: <strong>{order.payment_status || 'Niet betaald'}</strong>
-                                          {Number(order.prepayment || 0) > 0 && (
-                                            <> · Aanbetaald: <strong>{Number(order.prepayment).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}</strong></>
-                                          )}
-                                        </p>
-                                        <fieldset disabled={!can('betaling')} className="m-0 min-w-0 border-0 p-0">
-                                        {order.payment_status === 'Volledig betaald' ? (
-                                          <button
-                                            type="button"
-                                            onClick={() => { if (window.confirm('Betaling terugzetten naar openstaand?')) handleOrderPayment(order.id, { action: 'mark-unpaid' }); }}
-                                            className="rounded border border-slate-300 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
-                                          >
-                                            Terugzetten naar openstaand
-                                          </button>
-                                        ) : (
-                                          <div className="flex flex-wrap items-center gap-2">
-                                            <button
-                                              type="button"
-                                              onClick={() => handleOrderPayment(order.id, { action: 'mark-paid' })}
-                                              className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
-                                            >
-                                              Rest betaald
-                                            </button>
-                                            <form
-                                              className="flex items-center gap-1"
-                                              onSubmit={(event) => {
-                                                event.preventDefault();
-                                                const input = event.currentTarget.elements.namedItem('prepayment') as HTMLInputElement;
-                                                const amount = Number(input.value.replace(',', '.'));
-                                                if (!Number.isFinite(amount) || amount < 0 || amount > Number(order.grand_total || 0)) {
-                                                  alert('Vul een geldig bedrag in (niet hoger dan het totaal).');
-                                                  return;
-                                                }
-                                                handleOrderPayment(order.id, { action: 'set-prepayment', amount });
-                                                input.value = '';
-                                              }}
-                                            >
-                                              <input name="prepayment" inputMode="decimal" placeholder="Aanbetaling €" aria-label="Aanbetaling registreren in euro" className="w-28 rounded border border-slate-300 px-2 py-1 text-[11px]" />
-                                              <button type="submit" className="rounded border border-slate-300 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50">Opslaan</button>
-                                            </form>
-                                          </div>
-                                        )}
-                                        </fieldset>
-                                      </div>
-                                      <p className="text-slate-700">
-                                        Bonstatus: <strong>{order.order_status || 'Nieuw'}</strong>
-                                        {' · '}Klantakkoord: <strong>{order.customer_approved ? 'Ja' : 'Nee'}</strong>
-                                      </p>
-                                      <div className="border-t border-rose-100 pt-2">
-                                        <span className="text-[10px] uppercase font-bold text-slate-500">Productregels</span>
-                                        {ticketLinesInvalid ? (
-                                          <p className="mt-1 text-rose-700">Productregels konden niet worden geladen.</p>
-                                        ) : ticketLines.length ? (
-                                          <ul className="mt-1 space-y-1 text-slate-700">
-                                            {ticketLines.map((line, index) => (
-                                              <li key={`${line.description}-${index}`} className="flex justify-between gap-2">
-                                                <span>
-                                                  {line.quantity}× {line.description}
-                                                  {line.widthMm && line.heightMm && (
-                                                    <span className="block text-[9px] text-slate-500">
-                                                      {line.widthMm} × {line.heightMm} mm · {line.printSides === 'double' ? 'Dubbelzijdig' : 'Enkelzijdig'}
-                                                    </span>
-                                                  )}
-                                                  {line.priceSource && <span className="block text-[9px] text-slate-400">Prijs: {line.priceSource}</span>}
-                                                  {line.prepressNote && <span className="block text-[9px] text-emerald-700">Pre-press: {line.prepressNote}</span>}
-                                                  {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
-                                                  {line.uploadToken && (() => {
-                                                    const qrKey = `${order.id}:${line.id || index}`;
-                                                    const uploadUrl = `${window.location.origin}/klantportal?token=${encodeURIComponent(line.uploadToken)}`;
-                                                    return (
-                                                      <span className="mt-1 block">
-                                                        <button type="button" onClick={() => setUploadQrKey(uploadQrKey === qrKey ? null : qrKey)} aria-expanded={uploadQrKey === qrKey} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50">
-                                                          {uploadQrKey === qrKey ? 'QR verbergen' : 'QR-code om bestand te uploaden'}
-                                                        </button>
-                                                        {uploadQrKey === qrKey && (
-                                                          <span className="mt-1 flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
-                                                            <TrackingQr value={uploadUrl} size={120} />
-                                                            <span className="min-w-0 space-y-1">
-                                                              <span className="block text-[10px] text-slate-600">Klant scant dit en uploadt direct bij dit product.</span>
-                                                              <a href={uploadUrl} className="block break-all text-[9px] font-semibold text-blue-700 underline">{uploadUrl}</a>
-                                                              <button type="button" onClick={() => { navigator.clipboard?.writeText(uploadUrl).catch(() => undefined); }} className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">Link kopiëren</button>
-                                                            </span>
-                                                          </span>
-                                                        )}
-                                                      </span>
-                                                    );
-                                                  })()}
+                                <section className="space-y-2.5 border-b border-slate-200 px-4 py-3.5">
+                                  <h5 className="text-sm font-bold text-slate-900">Producten en bestanden</h5>
+                                  {ticketLinesInvalid ? (
+                                    <p className="text-sm text-rose-700">Productregels konden niet worden geladen.</p>
+                                  ) : order.order_type === 'opdrachtbon' && ticketLines.length ? (
+                                    <ul className="divide-y divide-slate-100">
+                                      {ticketLines.map((line, index) => {
+                                        const lineFiles = cardFiles.filter((file) => (line.id && file.productLineId === line.id) || (!file.productLineId && ticketLines.length === 1));
+                                        const first = lineFiles[0];
+                                        const qrKey = `${order.id}:${line.id || index}`;
+                                        const uploadUrl = line.uploadToken ? `${window.location.origin}/klantportal?token=${encodeURIComponent(line.uploadToken)}` : '';
+                                        const lineTotal = typeof line.fixedTotal === 'number' ? line.fixedTotal : Number(line.quantity) * Number(line.unitPrice) * (line.vatIncluded ? 1 : 1.21);
+                                        const fileState = !first
+                                          ? { label: 'Nog geen bestand', tone: 'bg-red-100 text-red-900' }
+                                          : first.prepress
+                                            ? first.prepress.ok === false ? { label: 'Check: niet in orde', tone: 'bg-rose-100 text-rose-900' } : { label: 'Gecontroleerd', tone: 'bg-emerald-100 text-emerald-900' }
+                                            : { label: lineFiles.length > 1 ? `${lineFiles.length} bestanden binnen` : 'Bestand binnen', tone: 'bg-sky-100 text-sky-900' };
+                                        return (
+                                          <li key={`${line.description}-${index}`} className="py-2.5">
+                                            <div className="flex flex-wrap items-center gap-3">
+                                              {first && can('bestanden') ? (
+                                                <span className="shrink-0 overflow-hidden rounded border border-slate-300 bg-white">
+                                                  <FileThumb remoteUrl={`/api/orders/${encodeURIComponent(order.id)}/files/${encodeURIComponent(first.id)}`} fileName={first.fileName} fileType={first.fileType} size={48} />
                                                 </span>
-                                                <strong className="shrink-0 text-right">
-                                                  {(typeof line.fixedTotal === 'number' ? line.fixedTotal : Number(line.quantity) * Number(line.unitPrice) * (line.vatIncluded ? 1 : 1.21)).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}
-                                                  <span className="block text-[9px] font-normal text-slate-500">incl. btw</span>
-                                                </strong>
-                                              </li>
-                                            ))}
-                                          </ul>
-                                        ) : (
-                                          <p className="mt-1 text-slate-500">Geen productregels opgeslagen.</p>
-                                        )}
+                                              ) : (
+                                                <span aria-hidden="true" className="flex h-12 w-12 shrink-0 items-center justify-center rounded border border-dashed border-slate-300 bg-slate-50 text-[11px] text-slate-500">{first ? 'bestand' : 'geen'}</span>
+                                              )}
+                                              <div className="min-w-0 flex-1 basis-56">
+                                                <p className="text-sm font-semibold text-slate-900">{line.quantity}× {line.description}</p>
+                                                <p className="text-xs text-slate-500">
+                                                  {line.widthMm && line.heightMm ? `${line.widthMm} × ${line.heightMm} mm · ${line.printSides === 'double' ? 'dubbelzijdig' : 'enkelzijdig'}` : ''}
+                                                  {line.priceSource ? `${line.widthMm && line.heightMm ? ' · ' : ''}prijs: ${line.priceSource}` : ''}
+                                                </p>
+                                                {line.prepressNote && <p className="text-xs text-emerald-700">Pre-press: {line.prepressNote}</p>}
+                                                {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
+                                              </div>
+                                              <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${fileState.tone}`}>{fileState.label}</span>
+                                              <span className="w-20 text-right text-sm font-semibold text-slate-900">
+                                                {lineTotal.toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}
+                                                <span className="block text-[11px] font-normal text-slate-500">incl. btw</span>
+                                              </span>
+                                              {line.uploadToken && can('bestanden') && <LineUploadButton uploadToken={line.uploadToken} hasFile={Boolean(first)} onChanged={fetchAdminOrders} />}
+                                              {uploadUrl && (
+                                                <button type="button" onClick={() => setUploadQrKey(uploadQrKey === qrKey ? null : qrKey)} aria-expanded={uploadQrKey === qrKey} className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
+                                                  {uploadQrKey === qrKey ? 'QR verbergen' : 'QR voor klant'}
+                                                </button>
+                                              )}
+                                            </div>
+                                            {uploadUrl && uploadQrKey === qrKey && (
+                                              <div className="mt-2 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-2">
+                                                <TrackingQr value={uploadUrl} size={120} />
+                                                <div className="min-w-0 space-y-1">
+                                                  <p className="text-xs text-slate-600">De klant scant dit en uploadt direct bij dit product.</p>
+                                                  <a href={uploadUrl} className="block break-all text-[11px] font-semibold text-blue-700 underline">{uploadUrl}</a>
+                                                  <button type="button" onClick={() => { navigator.clipboard?.writeText(uploadUrl).catch(() => undefined); }} className="min-h-[32px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">Link kopiëren</button>
+                                                </div>
+                                              </div>
+                                            )}
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-3">
+                                      {order.imageSrcUrl ? (
+                                        <img src={order.imageSrcUrl} alt="Aangeleverd ontwerp" className="h-12 w-12 shrink-0 rounded border border-slate-300 bg-white object-cover" />
+                                      ) : cardFiles[0] && can('bestanden') ? (
+                                        <span className="shrink-0 overflow-hidden rounded border border-slate-300 bg-white">
+                                          <FileThumb remoteUrl={`/api/orders/${encodeURIComponent(order.id)}/files/${encodeURIComponent(cardFiles[0].id)}`} fileName={cardFiles[0].fileName} fileType={cardFiles[0].fileType} size={48} />
+                                        </span>
+                                      ) : (
+                                        <span aria-hidden="true" className="flex h-12 w-12 shrink-0 items-center justify-center rounded border border-dashed border-slate-300 bg-slate-50 text-[11px] text-slate-500">geen</span>
+                                      )}
+                                      <div className="min-w-0 flex-1">
+                                        <p className="text-sm font-semibold text-slate-900">{order.clientQuantity || 100}× {order.selectedProductName || order.selectedProductCategory || 'Product niet opgegeven'}</p>
+                                        <p className="text-xs text-slate-500">
+                                          {order.customWidth && order.customHeight ? `${order.customWidth} × ${order.customHeight} mm` : ''}
+                                          {order.imageSrcUrl ? ` · voorkant ${order.frontComputedDpi ? `${order.frontComputedDpi} DPI` : 'geladen'}` : ''}
+                                          {order.backImageSrcUrl ? ` · achterkant ${order.backComputedDpi ? `${order.backComputedDpi} DPI` : 'geladen'}` : ''}
+                                        </p>
                                       </div>
-                                      {order.internal_notes && <p className="border-t border-rose-100 pt-2 text-amber-900"><strong>Intern:</strong> {order.internal_notes}</p>}
                                     </div>
                                   )}
-
-                                  <div className="space-y-1 block pt-2 border-t border-slate-100 font-sans">
-                                    <span className="text-[10px] uppercase font-extrabold text-slate-500 block mb-1">Wie is hiermee bezig? (alleen intern)</span>
-                                    <select
-                                      value={order.assignedStaff || ''}
-                                      onChange={(e) => handleAssignStaff(order.id, e.target.value)}
-                                      disabled={!can('status_wijzigen')}
-                                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-semibold text-slate-705 focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                                    >
-                                      <option value="">-- Nog niemand --</option>
-                                      {staffList.filter((m) => !m.branch || m.branch === (order.branch || 'Amsterdam') || m.name === order.assignedStaff).map((m) => (
-                                        <option key={m.id} value={m.name}>
-                                          {isOwner ? `${m.name} (${m.role})` : m.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                    
-                                    {order.assignedStaff ? (
-                                      <div className="text-[10px] text-emerald-800 font-extrabold bg-emerald-50 px-2 py-1.5 rounded-lg border border-emerald-100 mt-2 block w-full text-center">
-                                        ✓ In behandeling door: {order.assignedStaff}
-                                      </div>
-                                    ) : (
-                                      <div className="text-[10px] text-amber-805 bg-amber-50 px-2 py-1.5 rounded-lg border border-amber-100 mt-2 block w-full text-center animate-pulse">
-                                        ⚠ Nog niemand aan toegewezen
-                                      </div>
-                                    )}
-                                    {Array.isArray(order.history) && order.history.length > 0 && (
-                                      <details className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-                                        <summary className="cursor-pointer text-[10px] font-extrabold uppercase text-slate-500">Logboek ({order.history.length})</summary>
-                                        <ul className="mt-2 space-y-1.5">
-                                          {[...order.history].reverse().map((entry: any, index: number) => (
-                                            <li key={index} className="text-[10px] leading-snug text-slate-700">
-                                              <span className="font-mono text-slate-400">{new Date(entry.date).toLocaleString('nl-NL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
-                                              {entry.by ? <strong> · {entry.by}</strong> : null}
-                                              {' — '}{entry.from ? <strong>{statusLabel(entry.status, order)}: </strong> : null}{entry.note || statusLabel(entry.status, order)}
-                                              {entry.internal ? <em className="text-amber-700"> (intern)</em> : entry.message ? <em className="text-sky-700"> (bericht aan klant)</em> : null}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </details>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Middle Column: Specs & Comments */}
-                              <div className="lg:col-span-4 space-y-4 border-r border-slate-100 pr-0 lg:pr-6">
-                                <h5 className="text-xs font-extrabold uppercase tracking-widest text-slate-400 font-sans flex items-center gap-1.5">
-                                  📑 Productspecificaties
-                                </h5>
-
-                                <div className="space-y-3 text-xs">
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <div className="bg-slate-50 p-2.5 rounded-xl">
-                                      <span className="text-[10px] uppercase font-bold text-slate-400">Producttype</span>
-                                      <p className="font-extrabold text-slate-800">{order.selectedProductName}</p>
-                                    </div>
-                                    <div className="bg-slate-50 p-2.5 rounded-xl">
-                                      <span className="text-[10px] uppercase font-bold text-slate-400">Formaat</span>
-                                      <p className="font-mono font-bold text-slate-800">{order.customWidth}x{order.customHeight} mm</p>
-                                    </div>
-                                  </div>
-
-                                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                                    <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1">Preflight Resolutie</span>
-                                    <div className="space-y-1.5">
-                                      {order.imageSrcUrl && (
-                                        <div className="flex items-center justify-between text-slate-600 font-sans">
-                                          <span>A-Zijde:</span>
-                                          <span className="font-mono font-bold text-slate-800">{order.frontComputedDpi ? `${order.frontComputedDpi} DPI` : 'Geladen (300+ DPI)'}</span>
-                                        </div>
-                                      )}
-                                      {order.backImageSrcUrl && (
-                                        <div className="flex items-center justify-between text-slate-600 font-sans">
-                                          <span>B-Zijde:</span>
-                                          <span className="font-mono font-bold text-slate-800">{order.backComputedDpi ? `${order.backComputedDpi} DPI` : 'Geladen (300+ DPI)'}</span>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-
                                   {order.tshirt_json && <TshirtOrderBox order={order} />}
-
-                                  <div className="bg-amber-50/50 border border-amber-100 p-3 rounded-xl">
-                                    <span className="text-[10px] uppercase font-bold text-amber-805 block mb-1">Opmerkingen Klant</span>
-                                    <p className="text-amber-900 font-medium italic">
-                                      {order.clientComments ? `"${order.clientComments}"` : 'Geen specifieke opmerkingen opgegeven.'}
-                                    </p>
-                                  </div>
-
-                                  <ExtraSpecBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen')} canFiles={can('bestanden')} act={(body) => putOrder(order.id, body)} onChanged={fetchAdminOrders} />
-                                </div>
-                              </div>
-
-                              {/* Right Column: Preflight Downloads and Render Canvas */}
-                              <div className="lg:col-span-4 space-y-4 font-sans">
-                                {can('bestanden') && <PrintReadyBox order={order} canFiles={can('bestanden')} me={sessionRole === 'branch' ? currentPerson : ''} onChanged={fetchAdminOrders} />}
-                                {can('bestanden') && <CustomerFilesBox order={order} lines={ticketLines} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />}
-
-                                <h5 className="text-xs font-extrabold uppercase tracking-widest text-slate-400 flex items-center gap-1.5">
-                                  <Download className="w-3.5 h-3.5 text-slate-400" /> Print-Ready Bestanden
-                                </h5>
-
+                                  {can('bestanden') && <CustomerFilesBox order={order} lines={ticketLines} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />}
+                                  {can('bestanden') && <PrintReadyBox order={order} canFiles={can('bestanden')} me={sessionRole === 'branch' ? currentPerson : ''} onChanged={fetchAdminOrders} />}
+                                  {(order.imageSrcUrl || order.backImageSrcUrl) && (
+                                    <div className="space-y-2">
+                                      <h6 className="text-xs font-bold text-slate-700">Drukklare bestanden (webbestelling)</h6>
                                 <div className="space-y-4">
                                   {/* A-Side Card wrapper */}
                                   {order.imageSrcUrl ? (
@@ -4787,49 +4493,128 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                     )
                                   )}
                                 </div>
+                                    </div>
+                                  )}
+                                </section>
+
+                                <section className="space-y-2.5 border-b border-slate-200 px-4 py-3.5">
+                                  <h5 className="text-sm font-bold text-slate-900">Opmerkingen en extra info</h5>
+                                  {order.clientComments && <p className="text-sm text-slate-800"><span className="font-semibold">Klant:</span> {order.clientComments}</p>}
+                                  {order.internal_notes && <p className="text-sm text-amber-900"><span className="font-semibold">Intern (bon):</span> {order.internal_notes}</p>}
+                                  <ExtraSpecBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen')} canFiles={can('bestanden')} act={(body) => putOrder(order.id, body)} onChanged={fetchAdminOrders} />
+                                </section>
+
+                                {Array.isArray(order.history) && order.history.length > 0 && (
+                                  <details className="px-4 py-3">
+                                    <summary className="cursor-pointer text-sm font-bold text-slate-900">Logboek <span className="font-normal text-slate-500">({order.history.length})</span></summary>
+                                    <ul className="mt-2 space-y-1.5">
+                                      {[...order.history].reverse().map((entry: any, index: number) => (
+                                        <li key={index} className="text-xs leading-snug text-slate-700">
+                                          <span className="font-mono text-slate-500">{new Date(entry.date).toLocaleString('nl-NL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+                                          {entry.by ? <strong> · {entry.by}</strong> : null}
+                                          {' — '}{entry.from ? <strong>{statusLabel(entry.status, order)}: </strong> : null}{entry.note || statusLabel(entry.status, order)}
+                                          {entry.internal ? <em className="text-amber-700"> (intern)</em> : entry.message ? <em className="text-sky-700"> (bericht aan klant)</em> : null}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </details>
+                                )}
                               </div>
 
-                            </div>
+                              {/* Rechts: de gegevens */}
+                              <div className="min-w-0 border-t border-slate-200 bg-slate-50/40 lg:col-span-4 lg:border-t-0">
+                                <section className="space-y-1.5 border-b border-slate-200 px-4 py-3.5">
+                                  <h5 className="pb-1 text-sm font-bold text-slate-900">Klant</h5>
+                                  <InfoRow label="Naam">{order.clientName || 'Onbekend'}</InfoRow>
+                                  {order.contact_person && <InfoRow label="Contact">{order.contact_person}</InfoRow>}
+                                  {order.clientPhone && order.clientPhone !== '-' && <InfoRow label="Telefoon"><a href={`tel:${order.clientPhone}`} className="text-blue-700 hover:underline">{order.clientPhone}</a></InfoRow>}
+                                  {order.clientEmail && <InfoRow label="E-mail"><a href={`mailto:${order.clientEmail}`} className="break-all text-blue-700 hover:underline">{order.clientEmail}</a></InfoRow>}
+                                  {(order.client_address || order.client_postcode_city) && <InfoRow label="Adres">{[order.client_address, order.client_postcode_city].filter(Boolean).join(', ')}</InfoRow>}
+                                  {order.clientReference && <InfoRow label="Referentie">{order.clientReference}</InfoRow>}
+                                </section>
 
-                            {/* Admin Status Update Row */}
-                            <div className="border-t border-slate-100 px-6 py-4 bg-slate-50/50 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-                              <div className="flex items-center gap-3">
-                                {/* Real QR Code of the tracking URL */}
-                                <div className="shrink-0 bg-white border border-slate-200 p-1.5 rounded-lg shadow-4xs select-none">
-                                  <div className="w-12 h-12 object-contain">
-                                    <TrackingQr value={`${window.location.origin}/klantportal?token=${encodeURIComponent(order.trackingToken)}`} size={100} />
-                                  </div>
-                                </div>
-                                <div className="space-y-0.5 text-left text-xs">
-                                  <span className="text-[9px] uppercase font-bold text-slate-400 block font-mono">LIVE STATUS TRACKING</span>
-                                  <div className="flex items-center gap-2">
-                                    <a 
-                                      href={`/klantportal?token=${encodeURIComponent(order.trackingToken)}`}
-                                      target="_blank" 
-                                      rel="noreferrer" 
-                                      className="text-xs font-black text-blue-750 hover:underline flex items-center gap-1 font-sans"
-                                    >
-                                      Klant statuspagina openen <ExternalLink className="w-3 h-3" />
-                                    </a>
-                                  </div>
-                                  <p className="text-[10px] text-slate-455 leading-none">Scannen of delen met de klant.</p>
-                                </div>
-                              </div>
+                                <section className="space-y-1.5 border-b border-slate-200 px-4 py-3.5">
+                                  <h5 className="pb-1 text-sm font-bold text-slate-900">Levering en betaling</h5>
+                                  <InfoRow label="Levering">{order.delivery_method || 'Afhalen'}{order.delivery_date ? ` · ${new Date(`${order.delivery_date}T12:00:00`).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' })}` : ''}</InfoRow>
+                                  {order.delivery_address && <InfoRow label="Bezorgadres">{order.delivery_address}</InfoRow>}
+                                  {order.assisted_by && <InfoRow label="Geholpen door">{order.assisted_by}</InfoRow>}
+                                  {order.order_type === 'opdrachtbon' && (
+                                    <>
+                                      <InfoRow label="Totaal">{Number(order.grand_total || 0).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}</InfoRow>
+                                      {Number(order.prepayment || 0) > 0 && <InfoRow label="Aanbetaald">{Number(order.prepayment).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}</InfoRow>}
+                                      <InfoRow label="Betaling">{order.payment_status || 'Niet betaald'}</InfoRow>
+                                      {order.payment_status !== 'Volledig betaald' && <p className="text-sm font-bold text-red-800">Nog open {Number(order.remaining || 0).toLocaleString('nl-NL', { style: 'currency', currency: 'EUR' })}</p>}
+                                      <div className="pt-1 text-xs">
+                                        <fieldset disabled={!can('betaling')} className="m-0 min-w-0 border-0 p-0">
+                                        {order.payment_status === 'Volledig betaald' ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => { if (window.confirm('Betaling terugzetten naar openstaand?')) handleOrderPayment(order.id, { action: 'mark-unpaid' }); }}
+                                            className="rounded border border-slate-300 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                                          >
+                                            Terugzetten naar openstaand
+                                          </button>
+                                        ) : (
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleOrderPayment(order.id, { action: 'mark-paid' })}
+                                              className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                                            >
+                                              Rest betaald
+                                            </button>
+                                            <form
+                                              className="flex items-center gap-1"
+                                              onSubmit={(event) => {
+                                                event.preventDefault();
+                                                const input = event.currentTarget.elements.namedItem('prepayment') as HTMLInputElement;
+                                                const amount = Number(input.value.replace(',', '.'));
+                                                if (!Number.isFinite(amount) || amount < 0 || amount > Number(order.grand_total || 0)) {
+                                                  alert('Vul een geldig bedrag in (niet hoger dan het totaal).');
+                                                  return;
+                                                }
+                                                handleOrderPayment(order.id, { action: 'set-prepayment', amount });
+                                                input.value = '';
+                                              }}
+                                            >
+                                              <input name="prepayment" inputMode="decimal" placeholder="Aanbetaling €" aria-label="Aanbetaling registreren in euro" className="w-28 rounded border border-slate-300 px-2 py-1 text-[11px]" />
+                                              <button type="submit" className="rounded border border-slate-300 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50">Opslaan</button>
+                                            </form>
+                                          </div>
+                                        )}
+                                        </fieldset>
+                                      </div>
+                                      <InfoRow label="Klantakkoord">{order.customer_approved ? 'Ja' : 'Nee'}</InfoRow>
+                                    </>
+                                  )}
+                                </section>
 
-                              {/* Productie-instellingen (status, klantbericht en interne notitie staan bovenaan de opdracht) */}
+                                <section className="space-y-2.5 border-b border-slate-200 px-4 py-3.5">
+                                  <h5 className="text-sm font-bold text-slate-900">Team <span className="font-normal text-slate-500">(alleen intern)</span></h5>
+                                  <WhoBadge order={order} me={sessionRole === 'branch' ? currentPerson : ''} canAssign={can('status_wijzigen')} onAssign={(name) => handleAssignStaff(order.id, name)} staff={staffList.filter((m) => !m.branch || m.branch === (order.branch || 'Amsterdam')).map((m) => String(m.name))} />
+                                  <details>
+                                    <summary className="cursor-pointer text-sm font-semibold text-slate-800">Hulp vragen aan een collega</summary>
+                                    <div className="mt-2">
+                                      <HelpRequestBox order={order} staff={staffList} me={sessionRole === 'branch' ? currentPerson : ''} isAdmin={isOwner} canAsk={can('status_wijzigen') && (isOwner || Boolean(currentPerson))} act={(body) => putOrder(order.id, body)} />
+                                    </div>
+                                  </details>
+                                </section>
+
+                                <section className="space-y-2.5 border-b border-slate-200 px-4 py-3.5">
+                                  <h5 className="text-sm font-bold text-slate-900">Opties</h5>
                               {can('status_wijzigen') && !orderIsDone && (
                                 <div className="flex flex-wrap items-center gap-2 font-sans">
                                   <button
                                     type="button"
                                     onClick={() => putOrder(order.id, { offset: !isOffsetOrder(order) })}
-                                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-extrabold ${isOffsetOrder(order) ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                                    className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${isOffsetOrder(order) ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
                                   >
                                     🖨 Offset: {isOffsetOrder(order) ? 'ja' : 'nee'}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => putOrder(order.id, { rush: !order.rush })}
-                                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-extrabold ${order.rush ? 'border-fuchsia-600 bg-fuchsia-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                                    className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${order.rush ? 'border-fuchsia-600 bg-fuchsia-600 text-white' : 'border-slate-300 bg-white text-slate-700'}`}
                                   >
                                     ⚡ Ultraspoed: {order.rush ? 'aan' : 'uit'}
                                   </button>
@@ -4840,13 +4625,53 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                         type="time"
                                         defaultValue={order.ready_time || ''}
                                         onBlur={(e) => { if (e.target.value !== (order.ready_time || '')) void putOrder(order.id, { readyTime: e.target.value }); }}
-                                        className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-2 text-sm"
+                                        className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 text-sm"
                                       />
                                     </label>
                                   )}
                                 </div>
                               )}
+                                  <InfoRow label="Filiaal">
+                                    {isOwner ? (
+                                      <select value={cardBranch} onChange={(e) => handleOrderBranchChange(order.id, { moveToBranch: e.target.value })} aria-label="Opdracht verplaatsen naar filiaal" className="h-8 rounded-md border border-slate-300 bg-white px-1.5 text-xs font-semibold text-slate-800">
+                                        {BRANCHES.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
+                                      </select>
+                                    ) : cardBranch}
+                                  </InfoRow>
+                                  <div className="space-y-1">
+                                    <p className="text-sm text-slate-500">Delen met</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {BRANCHES.filter((branch) => branch !== cardBranch).map((branch) => (
+                                        <label key={branch} className={`flex min-h-[32px] items-center gap-1.5 rounded-md border px-2 text-xs font-semibold ${cardShared.includes(branch) ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-slate-300 bg-white text-slate-700'}`}>
+                                          <input
+                                            type="checkbox"
+                                            disabled={!cardCanManage}
+                                            checked={cardShared.includes(branch)}
+                                            onChange={(e) => handleOrderBranchChange(order.id, { sharedWith: e.target.checked ? [...cardShared, branch] : cardShared.filter((item) => item !== branch) })}
+                                            className="h-3.5 w-3.5 accent-emerald-700"
+                                          />
+                                          {branch}
+                                        </label>
+                                      ))}
+                                    </div>
+                                    {!cardCanManage && <p className="text-[11px] text-slate-500">Deze opdracht is door {cardBranch} met jouw filiaal gedeeld.</p>}
+                                  </div>
+                                </section>
+
+                                <section className="flex items-center gap-3 px-4 py-3.5">
+                                  <div className="h-14 w-14 shrink-0 rounded border border-slate-200 bg-white p-1">
+                                    <TrackingQr value={`${window.location.origin}/klantportal?token=${encodeURIComponent(order.trackingToken)}`} size={100} />
+                                  </div>
+                                  <div className="text-sm">
+                                    <p className="font-bold text-slate-900">Klantpagina</p>
+                                    <a href={`/klantportal?token=${encodeURIComponent(order.trackingToken)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline">
+                                      Statuspagina openen <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  </div>
+                                </section>
+                              </div>
                             </div>
+
                               </div>
                             )}
                           </div>
