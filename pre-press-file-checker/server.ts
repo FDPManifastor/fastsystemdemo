@@ -8,7 +8,7 @@ import { withOrderNotifications } from "./orderNotifications";
 import { setupPortalAnalytics } from "./portalAnalytics";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
-import { detectSize, parseWeborderEmail } from "./weborder";
+import { detectSize, parseWeborderEmail, webshopUploadUrl, type WeborderLine } from "./weborder";
 import { KNOWN_STATUSES, customerStatusText, statusLabel } from "./src/utils/statuses";
 import { FINISH_CHECKLIST, FINISH_STATUSES, REPRINT_CAUSES } from "./src/utils/production";
 import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
@@ -357,7 +357,8 @@ async function startServer() {
     const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parsed.clientEmail) ? parsed.clientEmail
       : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo) ? replyTo : "";
     const pickup = /ophalen|afhalen/i.test(parsed.shipping);
-    const urgent = /ultraspoed|spoed/i.test(parsed.shipping);
+    // De verzendregel noemt altijd "Ultraspoed" (ook bij gewone bestellingen); het product zelf bepaalt of het spoed is.
+    const urgent = parsed.lines.some((line) => /ultraspoed/i.test(line.name));
     const unknownSizes: string[] = [];
     const products = parsed.lines.slice(0, 100).map((line) => {
       const description = [line.name, line.options.join(", ")].filter(Boolean).join(" — ").slice(0, 2000);
@@ -408,14 +409,16 @@ async function startServer() {
       prepayment: parsed.paid ? total : 0,
       remaining: parsed.paid ? 0 : total,
       customer_approved: true,
+      rush: urgent,
       notes: [urgent ? "ULTRASPOED" : "", parsed.customerNote].filter(Boolean).join(" · ").slice(0, 2000),
       internal_notes: internal.slice(0, 2000),
     }, undefined, true, branch, { addFiles: [], fields: { source: "webshop", webshopOrderNumber: parsed.orderNumber } });
     if (!created) return res.status(400).json({ error: "De bestelling kon niet als opdracht worden opgeslagen." });
 
     await storage.setMeta(dedupeKey, created.order.id);
-    console.log(`[weborders] Webshop #${parsed.orderNumber} -> ${created.order.id} (${branch})`);
-    return res.status(201).json({ success: true, orderId: created.order.id, orderNumber: `WEB-${parsed.orderNumber}`, branch });
+    const fileResult = await attachWebshopFiles(created.order.id, created.productUploadLinks, parsed.lines.slice(0, 100));
+    console.log(`[weborders] Webshop #${parsed.orderNumber} -> ${created.order.id} (${branch}), bestanden: ${fileResult.attached} gelukt, ${fileResult.failed} mislukt`);
+    return res.status(201).json({ success: true, orderId: created.order.id, orderNumber: `WEB-${parsed.orderNumber}`, branch, files: fileResult });
   }));
 
   app.use("/api", requireSameOrigin);
@@ -753,6 +756,122 @@ async function startServer() {
     }
     if (total > 45 * 1024 * 1024) return null;
     return { addFiles, fields: { extraFiles, tshirt_files: designFiles, tshirt_proofs: proofFiles } };
+  }
+
+  /** Soort bestand aan de eerste bytes herkennen (de naam of het webadres is niet te vertrouwen). */
+  function sniffFileType(bytes: Buffer): "application/pdf" | "image/png" | "image/jpeg" | null {
+    if (bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) return "application/pdf";
+    if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+    return null;
+  }
+
+  /** Haalt één geüpload bestand op uit de webshop. Alleen adressen van de eigen webshop, ook na een doorverwijzing. */
+  async function downloadWebshopFile(startUrl: string, deadline: number): Promise<{ data: Buffer; fileType: string } | { error: string }> {
+    let url: string | null = webshopUploadUrl(startUrl);
+    for (let hop = 0; hop < 4; hop++) {
+      if (!url) return { error: "link wijst niet naar de webshop" };
+      const remaining = deadline - Date.now();
+      if (remaining < 1000) return { error: "ophalen duurde te lang" };
+      let response: Response;
+      try {
+        response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(Math.min(remaining, 25000)), headers: { "user-agent": "FD-Werkplaats/1.0" } });
+      } catch {
+        return { error: "webshop niet bereikbaar" };
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        try {
+          url = location ? webshopUploadUrl(new URL(location, url).toString()) : null;
+        } catch {
+          url = null;
+        }
+        continue;
+      }
+      if (!response.ok || !response.body) return { error: `webshop gaf fout ${response.status}` };
+      if (Number(response.headers.get("content-length") || 0) > MAX_CUSTOMER_FILE_BYTES) return { error: "groter dan 20 MB" };
+      const chunks: Buffer[] = [];
+      let size = 0;
+      try {
+        for await (const chunk of response.body as any) {
+          size += chunk.length;
+          if (size > MAX_CUSTOMER_FILE_BYTES) return { error: "groter dan 20 MB" };
+          chunks.push(Buffer.from(chunk));
+        }
+      } catch {
+        return { error: "ophalen is afgebroken" };
+      }
+      const data = Buffer.concat(chunks);
+      const fileType = sniffFileType(data);
+      if (!fileType) return { error: "geen PDF, PNG of JPG" };
+      return { data, fileType };
+    }
+    return { error: "te vaak doorverwezen" };
+  }
+
+  /**
+   * Zet de bestanden die de klant in de webshop heeft geüpload bij het juiste product op de opdracht,
+   * net als een bestand dat de klant via de uploadlink aanlevert. Lukt een bestand niet, dan komt de
+   * link met de reden in de interne notitie, zodat het personeel hem zelf kan ophalen.
+   */
+  async function attachWebshopFiles(orderId: string, productLinks: any[], lines: WeborderLine[]) {
+    const deadline = Date.now() + 40000;
+    const fetched: { productLine: any; fileName: string; fileType: string; data: Buffer }[] = [];
+    const problems: string[] = [];
+    let total = 0;
+    for (const [index, line] of lines.entries()) {
+      const productLine = productLinks[index];
+      if (!productLine) continue;
+      for (const file of line.files) {
+        const result = await downloadWebshopFile(file.url, deadline);
+        if ("error" in result) {
+          problems.push(`${file.fileName} (${result.error}): ${file.url}`);
+          continue;
+        }
+        if (total + result.data.length > 60 * 1024 * 1024) {
+          problems.push(`${file.fileName} (samen te groot): ${file.url}`);
+          continue;
+        }
+        total += result.data.length;
+        fetched.push({ productLine, fileName: file.fileName, fileType: result.fileType, data: result.data });
+      }
+    }
+    if (!fetched.length && !problems.length) return { attached: 0, failed: 0 };
+
+    await storage.updateOrder(orderId, (order) => {
+      const now = new Date().toISOString();
+      const addFiles: NewFile[] = [];
+      order.history = Array.isArray(order.history) ? order.history : [];
+      if (fetched.length) {
+        const customerFiles = Array.isArray(order.customerFiles) ? order.customerFiles : [];
+        for (const file of fetched) {
+          const id = crypto.randomBytes(12).toString("hex");
+          customerFiles.push({
+            id,
+            fileName: file.fileName,
+            fileType: file.fileType,
+            size: file.data.length,
+            side: "product",
+            productLineId: file.productLine.id,
+            productName: file.productLine.description,
+            productQuantity: file.productLine.quantity,
+            uploadedAt: now,
+            source: "webshop",
+          });
+          addFiles.push({ id, fileName: file.fileName, fileType: file.fileType, dataUrl: `data:${file.fileType};base64,${file.data.toString("base64")}` });
+        }
+        order.customerFiles = customerFiles;
+        order.status = "Bestanden Ontvangen";
+        order.history.push({ date: now, status: "Bestanden Ontvangen", note: `Bestand uit de webshop ontvangen: ${fetched.map((file) => file.fileName).join(", ")}.` });
+      }
+      if (problems.length) {
+        const warning = `Bestand uit de webshop niet automatisch opgehaald, haal het zelf op: ${problems.join(" | ")}`;
+        (order as any).internal_notes = [String((order as any).internal_notes || ""), warning].filter(Boolean).join(" ").slice(0, 2000);
+        order.history.push({ date: now, status: order.status || "Ingediend", note: warning.slice(0, 1500), internal: true, by: "Webshop" } as any);
+      }
+      return { addFiles };
+    });
+    return { attached: fetched.length, failed: problems.length };
   }
 
   function findProductUpload(order: Order, uploadToken: string) {

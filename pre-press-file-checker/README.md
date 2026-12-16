@@ -69,6 +69,8 @@ De n8n-workflow "Mail Agent FD Weborders" sorteert de WooCommerce-bestelmails pe
 - `WEBORDER_API_KEY`: geheime sleutel (minimaal 24 tekens, bv. `openssl rand -hex 32`). Zet hem als secret op Render en in n8n als header `x-fdp-key`.
 - Body (JSON): `branch` (`Amsterdam`, `Utrecht` of `Hoogvliet`), `subject`, `html` (de bestelmail) en optioneel `replyTo` (e-mail van de klant).
 - De server leest uit de mail: ordernummer, klant, adres, producten met opties en prijs, totaal en btw, verzending (Ophalen = Afhalen, anders Bezorgen; Ultraspoed komt in de opmerking) en of er betaald is. Formaten A0–A7 of "50x70 cm" worden herkend; anders staat A4 ingevuld met een interne notitie om het te controleren.
+- Bestanden van de klant: staat er in de mail een link "Files Upload" naar de uploadmap van de webshop (`www.fdprintingcenter.nl/wp-content/uploads/...`), dan haalt de server dat bestand zelf op en zet het bij het juiste product, net als een bestand via de uploadlink. Alleen PDF, PNG en JPG tot 20 MB; lukt het niet (ander bestandstype, te groot, webshop niet bereikbaar), dan staat de link met de reden in de interne notitie. In n8n hoeft hiervoor niets te gebeuren.
+- Ultraspoed wordt gezet als de productnaam "Ultraspoed" bevat (de verzendregel noemt het altijd, dus die telt niet).
 - Dezelfde webshopbestelling wordt nooit twee keer aangemaakt. Mails die geen bestelling zijn krijgen `422` en maken niets aan.
 
 ## Ordermeldingen (Telegram)

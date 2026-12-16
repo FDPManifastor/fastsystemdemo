@@ -11,7 +11,11 @@ export type WeborderLine = {
   options: string[];
   quantity: number;
   total: number;
+  /** Bestanden die de klant in de webshop bij dit product heeft geüpload (link naar de webshop). */
+  files: WeborderFile[];
 };
+
+export type WeborderFile = { url: string; fileName: string };
 
 export type ParsedWeborder = {
   orderNumber: string;
@@ -127,6 +131,47 @@ function addressBlock(html: string, title: RegExp): string[] {
     .filter(Boolean);
 }
 
+const WEBSHOP_HOSTS = ["www.fdprintingcenter.nl", "fdprintingcenter.nl"];
+
+/**
+ * Maakt van een link uit de bestelmail het echte adres van het geüploade bestand.
+ * Alleen https-links naar de uploadmap van de eigen webshop worden geaccepteerd; al het andere geeft null.
+ * (De mail gaat via een tracking-dienst: ".../L0/<adres>/1/..." wordt eerst uitgepakt.)
+ */
+export function webshopUploadUrl(href: string): string | null {
+  let target = decodeEntities(String(href || "")).trim();
+  const tracked = /^https:\/\/[^/]*awstrack\.me\/L0\/([^/]+)\//i.exec(target);
+  if (tracked) {
+    try {
+      target = decodeURIComponent(tracked[1]);
+    } catch {
+      return null;
+    }
+  }
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return null;
+  if (!WEBSHOP_HOSTS.includes(url.hostname.toLowerCase())) return null;
+  if (!url.pathname.startsWith("/wp-content/uploads/") || url.pathname.includes("..")) return null;
+  url.hash = "";
+  return url.toString();
+}
+
+function uploadFileName(url: string) {
+  const last = new URL(url).pathname.split("/").pop() || "";
+  let name = last;
+  try {
+    name = decodeURIComponent(last);
+  } catch {
+    // naam blijft zoals hij in de link staat
+  }
+  return name.replace(/[\u0000-\u001f\u007f\\/]/g, "").trim().slice(0, 255) || "webshopbestand";
+}
+
 export function parseWeborderEmail(html: string, subject = ""): ParsedWeborder | null {
   if (typeof html !== "string" || !html) return null;
   const text = toText(html);
@@ -140,12 +185,20 @@ export function parseWeborderEmail(html: string, subject = ""): ParsedWeborder |
     const nameBlock = blockByClass(row, "wc-product-name");
     const metaBlock = blockByClass(row, "email-order-item-meta");
     const name = oneLine(toText(nameBlock?.inner || "")) || "Webshopproduct";
-    const options = metaBlock ? toText(metaBlock.inner).split("\n").map(oneLine).filter(Boolean) : [];
+    const files: WeborderFile[] = [];
+    for (const link of (metaBlock?.inner || "").matchAll(/<a\b[^>]*href="([^"]+)"/gi)) {
+      const url = webshopUploadUrl(link[1]);
+      if (url && !files.some((file) => file.url === url) && files.length < 10) files.push({ url, fileName: uploadFileName(url) });
+    }
+    // De regel "Files Upload: bestand.png" hoort niet in de productomschrijving; het bestand komt bij het product te staan.
+    const options = metaBlock
+      ? toText(metaBlock.inner).split("\n").map(oneLine).filter(Boolean).filter((option) => !(files.length && /^files? upload\s*:/i.test(option)))
+      : [];
     const qtyMatch = /×\s*(\d+)/.exec(toText(row));
     // Laatste bedrag in de rij is het regeltotaal (bij korting staat de oude prijs ervoor).
     const amounts = allBlocksByClass(row, "woocommerce-Price-amount").map((inner) => parseEuro(toText(inner)));
     const total = amounts.length ? amounts[amounts.length - 1] : 0;
-    return { name, options, quantity: Math.max(1, Number(qtyMatch?.[1] || 1)), total };
+    return { name, options, quantity: Math.max(1, Number(qtyMatch?.[1] || 1)), total, files };
   });
 
   const totalRow = totalsRow(html, "total");
@@ -153,6 +206,8 @@ export function parseWeborderEmail(html: string, subject = ""): ParsedWeborder |
   const shippingRow = totalsRow(html, "shipping");
   const paymentRow = totalsRow(html, "payment_method");
   const noteRow = totalsRow(html, "customer_note");
+  const noteBlock = blockByClass(html, "order-customer-note");
+  const customerNote = noteRow ? noteRow[1] : noteBlock ? oneLine(toText(noteBlock.inner).replace(/^\s*Klantnotitie\s*/i, "")) : "";
 
   const billing = addressBlock(html, /address-title[^>]*>\s*Factuuradres/i);
   const shippingLines = addressBlock(html, /address-title[^>]*>\s*Verzendadres/i);
@@ -182,7 +237,7 @@ export function parseWeborderEmail(html: string, subject = ""): ParsedWeborder |
     shipping: shippingRow ? shippingRow[1] || shippingRow[0].replace(/^Verzending:\s*/i, "") : "",
     paymentMethod: paymentRow ? paymentRow[1] : "",
     paid: /Betaling afgerond/i.test(text),
-    customerNote: noteRow ? noteRow[1] : "",
+    customerNote,
     adminUrl: adminMatch ? `https://www.fdprintingcenter.nl/wp-admin/post.php?post=${adminMatch[1]}&action=edit` : "",
   };
 }
@@ -191,10 +246,16 @@ const PAPER_SIZES: Record<string, [number, number]> = {
   A0: [841, 1189], A1: [594, 841], A2: [420, 594], A3: [297, 420], A4: [210, 297], A5: [148, 210], A6: [105, 148], A7: [74, 105],
 };
 
-/** Formaat uit naam/opties halen: A0–A7, "50x70 cm" of "500 x 700 mm". */
+const B_SIZES: Record<string, [number, number]> = {
+  B0: [1000, 1414], B1: [707, 1000], B2: [500, 707], B3: [353, 500], B4: [250, 353], B5: [176, 250],
+};
+
+/** Formaat uit naam/opties halen: A0–A7, B0–B5, "50x70 cm" of "500 x 700 mm". */
 export function detectSize(text: string): [number, number] | null {
   const paper = /\bA([0-7])\b/i.exec(text);
   if (paper) return PAPER_SIZES[`A${paper[1]}`];
+  const bPaper = /\bB([0-5])\b/.exec(text);
+  if (bPaper) return B_SIZES[`B${bPaper[1]}`];
   const dims = /(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m)\b/i.exec(text);
   if (dims) {
     const factor = dims[3].toLowerCase() === "cm" ? 10 : dims[3].toLowerCase() === "m" ? 1000 : 1;
