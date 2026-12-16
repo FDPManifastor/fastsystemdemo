@@ -1124,8 +1124,8 @@ async function startServer() {
     res.json(info.role === "admin" ? staff : staff.filter((member) => !member.branch || member.branch === info.branch));
   }));
 
-  // Namen voor het keuzemenu "Geholpen door" op de opdrachtbon (geen inlog nodig; alleen namen per filiaal).
-  app.get("/api/public/staff", asyncRoute(async (req, res) => {
+  // Namen voor het keuzemenu "Geholpen door" op de opdrachtbon. Alleen na inloggen: namen van personeel zijn niet openbaar.
+  app.get("/api/public/staff", requireStaffSession, asyncRoute(async (req, res) => {
     const branch = req.query.branch;
     if (!isBranch(branch)) return res.status(400).json({ error: "Kies een filiaal." });
     const staff = await storage.listStaff();
@@ -1135,8 +1135,8 @@ async function startServer() {
     res.json({ names: inBranch.map((member) => member.name), members });
   }));
 
-  // Inlogkeuze: alle medewerkers met een eigen wachtwoord, per filiaal (alleen naam en filiaal).
-  app.get("/api/public/staff-login", asyncRoute(async (req, res) => {
+  // Medewerkers met een eigen wachtwoord, per filiaal (alleen naam en filiaal). Alleen na inloggen.
+  app.get("/api/public/staff-login", requireStaffSession, asyncRoute(async (req, res) => {
     const members: Array<{ id: string; name: string; branch: string }> = [];
     for (const member of await storage.listStaff()) {
       if (isBranch(member.branch) && (await storage.getMeta(`staffpw:${member.id}`))) members.push({ id: member.id, name: member.name, branch: member.branch });
