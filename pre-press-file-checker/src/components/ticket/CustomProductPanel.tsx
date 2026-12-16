@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
-import { Calculator, Image as ImageIcon, PanelTop, Shirt, Sticker, X } from 'lucide-react';
+import { Calculator, Image as ImageIcon, PanelTop, Scissors, Shirt, Sticker, X } from 'lucide-react';
 import { POSTER_FORMATS, calculatePoster } from '../../utils/pricing';
 import { PriceCalculatorPanel } from './TicketTools';
 import { TshirtCalculatorPanel } from '../tshirt/TshirtCalculatorPanel';
 
 /** Producten waarvan formaat en aantal speciaal zijn en die met een eigen calculator op de bon komen. */
-export type CustomKind = 'sticker' | 'banner' | 'poster' | 'tshirt';
+export type CustomKind = 'sticker' | 'banner' | 'poster' | 'tshirt' | 'cutsticker';
 
 export const CUSTOM_PRODUCTS: Array<{ kind: CustomKind; label: string; hint: string; icon: React.ComponentType<{ className?: string }> }> = [
   { kind: 'sticker', label: 'Vinyl stickers', hint: 'Eigen formaat, rond of recht', icon: Sticker },
+  { kind: 'cutsticker', label: 'Sticker met snijlijn', hint: 'Print & cut, CutContour', icon: Scissors },
   { kind: 'banner', label: 'Banner', hint: 'PVC of roll-up', icon: PanelTop },
   { kind: 'poster', label: 'Poster', hint: 'A2 t/m A0, B2, B1', icon: ImageIcon },
   { kind: 'tshirt', label: 'T-shirt (DTF)', hint: 'Kleur, maten, opdrukken', icon: Shirt },
@@ -33,7 +34,7 @@ export function CustomProductMenu({ onPick, onClose }: { onPick: (kind: CustomKi
         <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">Customised product toevoegen</p>
         <button type="button" onClick={onClose} aria-label="Sluiten" className="rounded-md p-1 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
       </div>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         {CUSTOM_PRODUCTS.map(({ kind, label, hint, icon: Icon }) => (
           <button key={kind} type="button" onClick={() => onPick(kind)} className="flex min-h-[72px] flex-col items-start justify-center gap-1 rounded-xl border-2 border-slate-200 px-3 py-2 text-left hover:border-slate-900 hover:bg-slate-50">
             <span className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Icon className="h-4 w-4 text-[#e31c24]" /> {label}</span>
@@ -112,6 +113,7 @@ export function CustomProductPanel({ kind, onApply, onClose }: { kind: CustomKin
     );
   }
   if (kind === 'poster') return <PosterCalculatorPanel onApply={onApply} onClose={onClose} />;
+  if (kind === 'cutsticker') return null;
   return (
     <PriceCalculatorPanel
       initialKind={kind}

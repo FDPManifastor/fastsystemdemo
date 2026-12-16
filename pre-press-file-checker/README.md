@@ -30,6 +30,19 @@ Orders, klantbestanden, medewerkers en admin-sessies worden opgeslagen in een Po
 
 De opslaglogica staat in `storage.ts`; `server.ts` gebruikt alleen die functies.
 
+## Werkplaats: klanten, productie, rapportage en logboek
+
+- **Klanten**: opdrachten met hetzelfde e-mailadres of telefoonnummer vormen één klant (`src/utils/customers.ts`). Klantnotities staan in `app_meta` (`customer_notes`). "Herhaal order" maakt een nieuwe bon met dezelfde klant en producten; bestanden van de vorige opdracht gaan als bijlage mee.
+- **Werkbon en scannen**: de werkbon (A5) heeft een QR-code naar `/scan/<opdracht>`. Op een ingelogde telefoon zet je daar met grote knoppen de volgende productiestap.
+- **Klaar bon** (100 × 150 mm): klantnaam groot, contactgegevens, opdracht, afhalen/bezorgen en wat nog te betalen is. Komt vanzelf in beeld als je een opdracht op "Klaar voor afhalen" zet (uit te vinken in de checklist) en is altijd los te printen vanaf de orderkaart.
+- **Afrondchecklist**: naar "Klaar voor afhalen" of "Afgerond" kan pas na afvinken van geteld, afgewerkt en verpakt (server controleert dit; `src/utils/production.ts`).
+- **Herdruk/klacht**: per opdracht vast te leggen met oorzaak, aantal en geschat verlies.
+- **Rapportage** (alleen beheerder): cijfers per periode, filiaal en medewerker, plus CSV-export voor Excel.
+- **Logboek** (alleen beheerder):
+  - Wijzigingslog in de tabel `audit_log`: bedragen, betalingen, klantgegevens, status, medewerker, verwijderen/terugzetten, medewerkers en rechten.
+  - Prullenbak: een verwijderde opdracht krijgt `deleted_at` en is 30 dagen terug te zetten; daarna ruimt de server hem automatisch op.
+  - Bewaartermijn: bestanden van afgeronde opdrachten worden na X maanden (standaard 6) verwijderd. Dit staat standaard **uit**; de beheerder zet het aan in het Logboek en ziet vooraf welke opdrachten het betreft.
+
 ## 3D-map van de website (`/map`)
 
 `/map` toont het FDP Register (Notion: FD Printing Center → FDP Register → Register) als draaibare 3D-map: gebieden en onderdelen als punten, "hoort bij" als vaste lijn en "hangt af van" als gestreepte lijn. Klik op een punt voor beschrijving, pad in de repo en links; zoek of filter op gebied.
@@ -57,6 +70,23 @@ De n8n-workflow "Mail Agent FD Weborders" sorteert de WooCommerce-bestelmails pe
 - Body (JSON): `branch` (`Amsterdam`, `Utrecht` of `Hoogvliet`), `subject`, `html` (de bestelmail) en optioneel `replyTo` (e-mail van de klant).
 - De server leest uit de mail: ordernummer, klant, adres, producten met opties en prijs, totaal en btw, verzending (Ophalen = Afhalen, anders Bezorgen; Ultraspoed komt in de opmerking) en of er betaald is. Formaten A0–A7 of "50x70 cm" worden herkend; anders staat A4 ingevuld met een interne notitie om het te controleren.
 - Dezelfde webshopbestelling wordt nooit twee keer aangemaakt. Mails die geen bestelling zijn krijgen `422` en maken niets aan.
+
+## Ordermeldingen (Telegram)
+
+Bij elke nieuwe order (klantenportaal, T-shirt of opdrachtbon) en bij elke statuswijziging stuurt de server een bericht naar een n8n-webhook, die het via FDPcenterBot naar Telegram doorstuurt.
+
+- Code: `orderNotifications.ts` (zit om de opslag heen, dus elke plek die een order maakt of een status wijzigt wordt gemeld).
+- `ORDER_WEBHOOK_URL`: adres van de n8n-webhook (workflow "FDP Werkplaats ordermeldingen"). Leeg = meldingen uit.
+- `ORDER_WEBHOOK_SECRET`: sleutel die n8n controleert (header `x-fdp-key`).
+- Een mislukte melding houdt de order nooit tegen; de fout komt alleen in de log.
+
+## Bezoekersanalyse (klantenportaal + werkplaats)
+
+Anoniem: welke pagina's, waarop geklikt, bestand gekozen (alleen soort), besteld of mislukt, statussen gezet, fouten, tijd op de pagina. Geen cookies, ingetypte tekst, bestandsnamen of trackingcodes.
+
+- Browser: `src/utils/analytics.ts` (wordt in `src/main.tsx` gestart). Server: `portalAnalytics.ts` (`POST /api/track`, `GET /api/analytics/summary?uren=24`).
+- Opslag: tabel `portal_events` in de analyse-database (Neon, dezelfde als webshop en kiosk) via `ANALYTICS_DATABASE_URL`. Leeg = analyse uit.
+- `ANALYTICS_API_KEY` (min. 24 tekens): sleutel voor de samenvatting (header `x-analytics-key`). n8n ("FDP Portaal en werkplaats analyse") stuurt elke avond een analyse naar Telegram.
 
 ## Secure Deployment
 

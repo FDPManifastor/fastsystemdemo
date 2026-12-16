@@ -1,9 +1,10 @@
 import { BRANCH_DETAILS } from '../utils/branches';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Calculator, Eraser, QrCode, Paperclip, Plus, Printer, Save, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Calculator, Eraser, QrCode, Paperclip, Plus, Printer, Save, Send, Shirt, ShieldCheck, Trash2, X } from 'lucide-react';
 import { PrintProduct } from '../types';
 import { FDLogo } from './FDLogo';
+import { addWorkdays, OFFSET_WORKDAYS, parseDay, RUSH_CUTOFF_HOUR, shortDate, startOfDay, toIsoDay } from '../utils/deadlines';
 import type { CatalogProduct } from '../utils/pricing';
 import { calculateSelfservicePrint, SELFSERVICE_PAPER } from '../utils/pricing';
 import {
@@ -19,6 +20,11 @@ import {
 } from './ticket/TicketTools';
 import { TshirtApplied, TshirtCalculatorPanel } from './tshirt/TshirtCalculatorPanel';
 import { CustomApplied, CustomKind, CustomProductMenu, CustomProductPanel } from './ticket/CustomProductPanel';
+import type { SnijlijnApplied } from './snijlijn/SnijlijnMaker';
+import type { TshirtTicketResult } from './tshirt/TshirtDesigner';
+
+const SnijlijnMaker = lazy(() => import('./snijlijn/SnijlijnMaker'));
+const TshirtDesigner = lazy(() => import('./tshirt/TshirtDesigner'));
 
 interface TicketStaff {
   id: string;
@@ -49,6 +55,10 @@ interface TicketLine {
   lineId?: string;
   /** Uploadlink voor de klant (QR) terwijl de bon nog wordt gemaakt. */
   draftToken: string;
+  /** Extra bestanden bij deze regel (bijv. de losse T-shirtopdrukken); worden na opslaan bij het product gezet. */
+  extraFiles?: File[];
+  /** T-shirtontwerp uit de ontwerper (JSON: kleur, maten, opdrukken). */
+  tshirt?: string;
 }
 
 interface TicketFileStatus {
@@ -78,8 +88,13 @@ interface OrderTicketWorkspaceProps {
   editOrder?: Record<string, any> | null;
   /** Ingelogd als filiaal: dit filiaal staat vast en hoeft niet gekozen te worden. */
   fixedBranch?: string;
+  /** "Herhaal order": nieuwe bon met dezelfde klant en producten als deze opdracht. */
+  repeatOrder?: Record<string, any> | null;
   onEditSaved?: () => void;
   onEditCancel?: () => void;
+  /** Bestaande opdrachtbon alleen tonen om opnieuw te printen (niets wordt aangepast). */
+  printOrder?: Record<string, any> | null;
+  onPrintClose?: () => void;
 }
 
 interface CreatedTicket {
@@ -344,7 +359,7 @@ function PaymentBox({ title, checked, shaded, onToggle, disabled, children }: { 
 /* Hoofdcomponent                                                      */
 /* ------------------------------------------------------------------ */
 
-export default function OrderTicketWorkspace({ products, staff, onOrderCreated, onViewOrders, publicAccess = false, editOrder = null, onEditSaved, onEditCancel, fixedBranch }: OrderTicketWorkspaceProps) {
+export default function OrderTicketWorkspace({ products, staff, onOrderCreated, onViewOrders, publicAccess = false, editOrder = null, onEditSaved, onEditCancel, fixedBranch, repeatOrder = null, printOrder = null, onPrintClose }: OrderTicketWorkspaceProps) {
   const [ticketNumber, setTicketNumber] = useState(newTicketNumber);
   const [customerName, setCustomerName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
@@ -357,6 +372,9 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   const [deliveryDate, setDeliveryDate] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<'Afhalen' | 'Bezorgen'>('Afhalen');
   const [deliveryAddress, setDeliveryAddress] = useState('');
+  /** Ultraspoed: voor 12:00 besteld = vandaag klaar, soms binnen een uur. */
+  const [rush, setRush] = useState(false);
+  const [readyTime, setReadyTime] = useState('');
   const [assignedStaff, setAssignedStaff] = useState('');
   const [helpedBy, setHelpedBy] = useState('');
   const [status, setStatus] = useState('Nieuw');
@@ -380,11 +398,38 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   const handledDraftFiles = useRef<Set<string>>(new Set());
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [createdTicket, setCreatedTicket] = useState<CreatedTicket | null>(null);
+  const [createdTicket, setCreatedTicket] = useState<CreatedTicket | null>(() => {
+    if (!printOrder) return null;
+    let savedLines: any[] = [];
+    try {
+      const parsed = JSON.parse(String(printOrder.products_json || '[]'));
+      if (Array.isArray(parsed)) savedLines = parsed;
+    } catch { /* onleesbare productregels: bon zonder uploadcodes tonen */ }
+    return {
+      id: String(printOrder.id || ''),
+      trackingToken: String(printOrder.trackingToken || ''),
+      createdAt: String(printOrder.createdAt || new Date().toISOString()),
+      data: { ...printOrder, products_json: JSON.stringify(savedLines) },
+      branch: typeof printOrder.branch === 'string' ? printOrder.branch : undefined,
+      // Zelfde volgorde als de productregels; een regel zonder uploadcode krijgt geen QR.
+      productUploadLinks: savedLines.map((line) => (!line || !line.uploadToken ? undefined : {
+        id: String(line.id || ''),
+        uploadToken: String(line.uploadToken),
+        description: String(line.description || ''),
+        quantity: Number(line.quantity) || 1,
+        widthMm: Number(line.widthMm) || 0,
+        heightMm: Number(line.heightMm) || 0,
+        printSides: line.printSides === 'double' ? 'double' : 'single',
+      })) as CreatedTicket['productUploadLinks'],
+    };
+  });
   const [specOpenIndex, setSpecOpenIndex] = useState<number | null>(null);
   const [calculatorIndex, setCalculatorIndex] = useState<number | null>(null);
   const [customMenuOpen, setCustomMenuOpen] = useState(false);
   const [customPanel, setCustomPanel] = useState<{ index: number; kind: CustomKind } | null>(null);
+  /** Regel waarvoor de T-shirtontwerper open staat. */
+  const [tshirtDesignerIndex, setTshirtDesignerIndex] = useState<number | null>(null);
+  const [snijlijnIndex, setSnijlijnIndex] = useState<number | null>(null);
   const [prepressIndex, setPrepressIndex] = useState<number | null>(null);
   const [uploadStates, setUploadStates] = useState<Record<number, 'uploading' | 'done' | 'error'>>({});
   const [receivedFiles, setReceivedFiles] = useState<Record<string, TicketFileStatus[]>>({});
@@ -459,7 +504,69 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setCustomMenuOpen(false);
     setCalculatorIndex(null);
     setSpecOpenIndex(null);
+    // T-shirt: direct de ontwerper openen (opdrukken plaatsen op het shirt); de snelle calculator zit daarin.
+    if (kind === 'tshirt') {
+      setCustomPanel(null);
+      setTshirtDesignerIndex(index);
+      return;
+    }
+    if (kind === 'cutsticker') {
+      setCustomPanel(null);
+      setSnijlijnIndex(index);
+      return;
+    }
     setCustomPanel({ index, kind });
+  };
+
+  /** Resultaat van de Snijlijn-maker in de regel zetten: prijs, productiebestand (met CutContour) als hoofdbestand. */
+  const applySnijlijn = (lineIndex: number, result: SnijlijnApplied) => {
+    updateLine(lineIndex, {
+      description: result.description,
+      productId: '',
+      category: 'Sticker',
+      width: String(result.widthMm),
+      height: String(result.heightMm),
+      printSides: 'single',
+      quantity: String(result.quantity),
+      price: (result.total / result.quantity).toFixed(2).replace('.', ','),
+      vatIncluded: true,
+      fixedTotal: result.total,
+      sku: '',
+      priceSource: result.source,
+      file: result.productionFile,
+      originalFile: result.productionFile,
+      prepressBleed: undefined,
+      prepressNote: 'Snijlijn-maker: printbestand met CutContour',
+      extraFiles: [result.originalFile, result.previewFile].filter((f): f is File => Boolean(f)),
+    });
+    setSnijlijnIndex(null);
+  };
+
+  /** Ontwerp uit de T-shirtontwerper in de regel zetten: prijs, proefbeeld als hoofdbestand en de losse opdrukken. */
+  const applyTshirtDesign = (lineIndex: number, result: TshirtTicketResult) => {
+    const [mainFile, ...otherProofs] = result.proofs.length ? result.proofs : result.designFiles;
+    const extras = result.proofs.length ? [...otherProofs, ...result.designFiles] : otherProofs;
+    updateLine(lineIndex, {
+      description: result.description,
+      productId: '',
+      category: 'T-shirt',
+      width: String(result.widthMm),
+      height: String(result.heightMm),
+      printSides: result.printSides,
+      quantity: String(result.quantity),
+      price: (result.total / result.quantity).toFixed(2).replace('.', ','),
+      vatIncluded: true,
+      fixedTotal: result.total,
+      sku: '',
+      priceSource: result.source,
+      file: mainFile ?? null,
+      originalFile: mainFile ?? null,
+      prepressBleed: undefined,
+      prepressNote: '',
+      extraFiles: extras,
+      tshirt: result.tshirtJson,
+    });
+    setTshirtDesignerIndex(null);
   };
 
   const applyCustomProduct = (lineIndex: number, applied: CustomApplied) => {
@@ -502,6 +609,24 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     return response;
   };
 
+  /** Hoofdbestand plus eventuele extra bestanden (T-shirtopdrukken) bij een productregel zetten. */
+  const uploadLineFiles = async (token: string, line: TicketLine) => {
+    let ok = true;
+    if (line.file) {
+      const response = await postProductFile(token, line);
+      ok = response.ok;
+    }
+    for (const extra of line.extraFiles || []) {
+      try {
+        const response = await postProductFile(token, { file: extra, prepressNote: '' });
+        if (!response.ok) ok = false;
+      } catch {
+        ok = false;
+      }
+    }
+    return ok;
+  };
+
   const chooseFile = (lineIndex: number, file: File | null) => {
     setError('');
     if (file && file.size > MAX_UPLOAD_BYTES) {
@@ -512,7 +637,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       setError('Kies een PDF-, PNG- of JPG-bestand.');
       return;
     }
-    updateLine(lineIndex, { file, originalFile: file, prepressBleed: undefined, prepressNote: '' });
+    updateLine(lineIndex, { file, originalFile: file, prepressBleed: undefined, prepressNote: '', ...(file ? {} : { extraFiles: [] }) });
     if (file) setPrepressIndex(lineIndex);
   };
 
@@ -544,12 +669,14 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   };
 
   // Bestaande bon: velden vullen vanuit de opgeslagen opdracht.
+  // Bij "Herhaal order" alleen klant, producten en opmerkingen; datum, betaling en status beginnen opnieuw.
   useEffect(() => {
-    if (!editOrder) return;
-    const o = editOrder;
+    const o = editOrder || repeatOrder;
+    if (!o) return;
+    const repeat = !editOrder;
     const num = (value: unknown) => Number(value) || 0;
     const euro = (value: number) => value.toFixed(2).replace('.', ',');
-    setTicketNumber(String(o.order_number || ''));
+    if (!repeat) setTicketNumber(String(o.order_number || ''));
     setCustomerName(String(o.clientName || ''));
     setContactPerson(String(o.contact_person || ''));
     setAddress(String(o.client_address || ''));
@@ -557,9 +684,18 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setEmail(String(o.clientEmail || ''));
     setPhone(o.clientPhone && o.clientPhone !== '-' ? String(o.clientPhone) : '');
     setReference(String(o.clientReference || ''));
+    if (repeat) {
+      setDeliveryMethod(o.delivery_method === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
+      setDeliveryAddress(String(o.delivery_address || ''));
+      setNotes(String(o.notes || ''));
+      if (o.branch && !fixedBranch) setBranch(String(o.branch));
+    }
+    if (!repeat) {
     setDeliveryDate(String(o.delivery_date || ''));
     setDeliveryMethod(o.delivery_method === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
     setDeliveryAddress(String(o.delivery_address || ''));
+    setRush(Boolean(o.rush));
+    setReadyTime(String(o.ready_time || ''));
     setHelpedBy(String(o.assisted_by || ''));
     setAssignedStaff(String(o.assignedStaff || ''));
     setStatus(String(o.order_status || 'Nieuw'));
@@ -573,11 +709,12 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
     setDepositOn(paid > 0 && !(full && paid >= total));
     setRestPaid(full && paid < total);
     setPrepayment(paid > 0 && paid < total ? euro(paid) : '0,00');
+    }
     try {
       const saved = JSON.parse(String(o.products_json || '[]')) as Array<Record<string, any>>;
-      setLines(saved.map((line) => ({
+      if (saved.length) setLines(saved.map((line) => ({
         ...emptyLine(),
-        lineId: String(line.id || ''),
+        ...(repeat ? {} : { lineId: String(line.id || '') }),
         description: String(line.description || ''),
         productId: String(line.productId || ''),
         category: String(line.category || ''),
@@ -591,17 +728,18 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         sku: String(line.sku || ''),
         priceSource: String(line.priceSource || ''),
         prepressNote: String(line.prepressNote || ''),
+        ...(typeof line.tshirt === 'string' ? { tshirt: line.tshirt } : {}),
       })));
     } catch {
       setError('De productregels van deze bon konden niet worden geladen.');
     }
     // Alleen bij het openen van de bon.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editOrder?.id]);
+  }, [editOrder?.id, repeatOrder?.id]);
 
   // Een bon die nog niet is afgerond blijft 8 uur bewaard in deze browser (zonder bestanden).
   useEffect(() => {
-    if (draftRestoredRef.current || editOrder) return;
+    if (draftRestoredRef.current || editOrder || repeatOrder) return;
     draftRestoredRef.current = true;
     try {
       setDraftReady(true);
@@ -625,6 +763,8 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       setDeliveryDate(String(d.deliveryDate ?? ''));
       setDeliveryMethod(d.deliveryMethod === 'Bezorgen' ? 'Bezorgen' : 'Afhalen');
       setDeliveryAddress(String(d.deliveryAddress ?? ''));
+      setRush(Boolean(d.rush));
+      setReadyTime(String(d.readyTime ?? ''));
       setAssignedStaff(String(d.assignedStaff ?? ''));
       setHelpedBy(String(d.helpedBy ?? ''));
       if (typeof d.status === 'string') setStatus(d.status);
@@ -642,7 +782,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
   }, []);
 
   useEffect(() => {
-    if (!draftReady || createdTicket || editOrder) return;
+    if (!draftReady || createdTicket || editOrder || repeatOrder) return;
     const hasContent = Boolean(customerName.trim() || email.trim() || phone.trim() || notes.trim() || lines.some((line) => line.description.trim() || line.price.trim() || line.draftToken));
     try {
       if (!hasContent) {
@@ -650,15 +790,15 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         return;
       }
       const data = {
-        ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress,
+        ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress, rush, readyTime,
         assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes,
-        lines: lines.map(({ file: _file, ...line }) => line),
+        lines: lines.map(({ file: _file, originalFile: _original, extraFiles: _extra, ...line }) => line),
       };
       window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), data }));
     } catch {
       // Opslag vol of geblokkeerd: de bon blijft gewoon werken, alleen zonder concept.
     }
-  }, [ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress, assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes, lines, createdTicket, draftReady]);
+  }, [ticketNumber, customerName, contactPerson, address, postcodeCity, email, phone, reference, deliveryDate, deliveryMethod, deliveryAddress, rush, readyTime, assignedStaff, helpedBy, status, customerApproved, prepayment, paidInAdvance, depositOn, restPaid, notes, internalNotes, lines, createdTicket, draftReady]);
 
   const startDraftUpload = async (lineIndex: number) => {
     const line = lines[lineIndex];
@@ -908,6 +1048,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         ...(line.priceSource ? { priceSource: line.priceSource } : {}),
         ...(line.lineId ? { id: line.lineId } : {}),
         ...((line.file || line.lineId) && line.prepressNote ? { prepressNote: line.prepressNote } : {}),
+        ...(line.tshirt ? { tshirt: line.tshirt } : {}),
       }));
 
     if (totals.incomplete || totals.invalid || validLines.length === 0) {
@@ -958,6 +1099,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       delivery_date: deliveryDate,
       delivery_method: deliveryMethod,
       delivery_address: finalDeliveryAddress,
+      ...(publicAccess ? {} : { rush, ready_time: rush ? readyTime : '' }),
       assisted_by: helper,
       ...(!editOrder && branch ? { branch } : {}),
       order_status: publicAccess ? 'Nieuw' : status,
@@ -979,7 +1121,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         method: editOrder ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify(editOrder ? { edit: { orderData: payload } } : { orderData: payload }),
+        body: JSON.stringify(editOrder ? { edit: { orderData: payload } } : { orderData: payload, ...(repeatOrder ? { repeatOf: String(repeatOrder.id) } : {}) }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -993,10 +1135,9 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         let failed = 0;
         for (const [index, line] of usedLines.entries()) {
           const token = savedLines[index]?.uploadToken;
-          if (!line.file || !token) continue;
+          if ((!line.file && !line.extraFiles?.length) || !token) continue;
           try {
-            const uploadResponse = await postProductFile(token, line);
-            if (!uploadResponse.ok) failed += 1;
+            if (!(await uploadLineFiles(token, line))) failed += 1;
           } catch {
             failed += 1;
           }
@@ -1006,7 +1147,9 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         return;
       }
       const uploadLinks: CreatedTicket['productUploadLinks'] = Array.isArray(result.productUploadLinks) ? result.productUploadLinks : [];
-      try { window.localStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* geen opslag beschikbaar */ }
+      if (!repeatOrder) {
+        try { window.localStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* geen opslag beschikbaar */ }
+      }
       setCreatedTicket({
         id: result.orderId,
         trackingToken: result.trackingToken,
@@ -1019,14 +1162,13 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
 
       // Bestanden die bij een product zijn toegevoegd direct aan dat product koppelen.
       const pending = usedLines
-        .map((line, index) => ({ file: line.file, line, index, token: uploadLinks[index]?.uploadToken }))
-        .filter((entry): entry is { file: File; line: typeof usedLines[number]; index: number; token: string } => Boolean(entry.file && entry.token));
+        .map((line, index) => ({ line, index, token: uploadLinks[index]?.uploadToken }))
+        .filter((entry): entry is { line: typeof usedLines[number]; index: number; token: string } => Boolean((entry.line.file || entry.line.extraFiles?.length) && entry.token));
       setUploadStates(Object.fromEntries(pending.map((entry) => [entry.index, 'uploading' as const])));
       for (const entry of pending) {
         let uploaded = false;
         try {
-          const uploadResponse = await postProductFile(entry.token, entry.line);
-          uploaded = uploadResponse.ok;
+          uploaded = await uploadLineFiles(entry.token, entry.line);
         } catch (uploadError) {
           console.error('Bestand uploaden mislukt:', uploadError);
         }
@@ -1120,8 +1262,8 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
       <div className="mx-auto max-w-4xl space-y-5 animate-fade-in font-sans">
         <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
           <div>
-            <h3 className="text-base font-extrabold text-emerald-900">Opdrachtbon opgeslagen</h3>
-            <p className="mt-0.5 text-xs text-emerald-800">De bon staat in het ordersysteem. Ieder product heeft een eigen QR-code om bestanden aan te leveren.</p>
+            <h3 className="text-base font-extrabold text-emerald-900">{printOrder ? `Opdrachtbon ${String(d.order_number || '')}` : 'Opdrachtbon opgeslagen'}</h3>
+            <p className="mt-0.5 text-xs text-emerald-800">{printOrder ? 'Print de bon opnieuw of sla hem op als PDF. Er wordt niets aan de opdracht veranderd.' : 'De bon staat in het ordersysteem. Ieder product heeft een eigen QR-code om bestanden aan te leveren.'}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={emailTicket} className="inline-flex items-center gap-2 rounded-lg bg-[#e31c24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#b8141a]">
@@ -1130,6 +1272,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
             <button type="button" onClick={printTicket} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800">
               <Printer className="h-4 w-4" /> Printen / Opslaan als PDF
             </button>
+            {printOrder && (
+              <button type="button" onClick={onPrintClose} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                Sluiten
+              </button>
+            )}
           </div>
         </div>
 
@@ -1280,14 +1427,14 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
           ) : null}
         </article>
 
-        <div className="no-print flex flex-wrap gap-3">
+        {!printOrder && <div className="no-print flex flex-wrap gap-3">
           <button type="button" onClick={resetForm} className="rounded-lg bg-[#e31c24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#b8141a]">
             Nieuwe opdrachtbon
           </button>
           <button type="button" onClick={onViewOrders} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
             {publicAccess ? 'Terug naar startpagina' : 'Naar orders overzicht'}
           </button>
-        </div>
+        </div>}
         {printStyles}
       </div>
     );
@@ -1309,11 +1456,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
         {/* Werkbalk, zoals de knoppen bovenaan de papieren bon */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-extrabold text-slate-900">{editOrder ? `Opdrachtbon ${ticketNumber} aanpassen` : 'Nieuwe opdrachtbon'}</h2>
-            <p className="text-xs text-slate-500">{editOrder ? 'Wijzigingen worden bij het opslaan in de opdracht overgenomen en in het logboek van de opdracht vermeld.' : 'Na opslaan staat de opdracht direct in het backoffice ordersysteem.'}</p>
+            <h2 className="text-lg font-extrabold text-slate-900">{editOrder ? `Opdrachtbon ${ticketNumber} aanpassen` : repeatOrder ? `Herhaling van ${repeatOrder.order_number ? `bon ${repeatOrder.order_number}` : `opdracht ${repeatOrder.id}`}` : 'Nieuwe opdrachtbon'}</h2>
+            <p className="text-xs text-slate-500">{editOrder ? 'Wijzigingen worden bij het opslaan in de opdracht overgenomen en in het logboek van de opdracht vermeld.' : repeatOrder ? 'Klant en producten zijn overgenomen; de bestanden van de vorige opdracht komen na opslaan als bijlage mee. Vul een nieuwe leverdatum in en controleer de prijzen.' : 'Na opslaan staat de opdracht direct in het backoffice ordersysteem.'}</p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {editOrder ? (
+            {editOrder || repeatOrder ? (
               <button type="button" onClick={() => onEditCancel?.()} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
                 Annuleren
               </button>
@@ -1504,6 +1651,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                       <span className="inline-flex min-w-0 items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 py-0.5 pl-0.5 pr-1">
                         <FileThumb file={line.file} fileName={line.file.name} size={30} />
                         <span className="max-w-[11rem] truncate font-semibold text-emerald-900" title={line.file.name}>{line.file.name}</span>
+                        {Boolean(line.extraFiles?.length) && <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900" title={line.extraFiles!.map((file) => file.name).join('\n')}>+{line.extraFiles!.length} bestanden</span>}
                         <button type="button" onClick={() => setPrepressIndex(index)} className="inline-flex items-center gap-1 rounded bg-slate-900 px-2 py-1 font-bold text-white hover:bg-slate-700">
                           <ShieldCheck className="h-3.5 w-3.5" /> {line.prepressNote ? 'Gecheckt' : 'Pre-press check'}
                         </button>
@@ -1539,6 +1687,11 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                         )}
                       </span>
                     )}
+                    {calculatorKindFor(line) === 'tshirt' && (
+                      <button type="button" onClick={() => setTshirtDesignerIndex(index)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 font-bold text-slate-700 hover:bg-slate-50">
+                        <Shirt className="h-3.5 w-3.5" /> {line.tshirt ? 'Nieuw ontwerp maken' : 'Ontwerp op shirt plaatsen'}
+                      </button>
+                    )}
                     {line.priceSource && <span className="text-[10px] text-slate-400">Prijs: {line.priceSource}</span>}
                   </div>
                 </div>
@@ -1571,7 +1724,7 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                   <p className="py-1 text-base font-semibold tabular-nums">{money(totals.lineTotals[index] ?? 0)}</p>
                 </div>
 
-                <button type="button" aria-label={`Regel ${index + 1} verwijderen`} disabled={lines.length === 1} onClick={() => { setCustomPanel(null); setLines((current) => current.filter((_, row) => row !== index)); }} className="flex h-8 w-8 items-center justify-center justify-self-end rounded-md text-slate-400 hover:bg-rose-50 hover:text-[#e31c24] disabled:cursor-not-allowed disabled:opacity-30">
+                <button type="button" aria-label={`Regel ${index + 1} verwijderen`} disabled={lines.length === 1} onClick={() => { setCustomPanel(null); setTshirtDesignerIndex(null); setLines((current) => current.filter((_, row) => row !== index)); }} className="flex h-8 w-8 items-center justify-center justify-self-end rounded-md text-slate-400 hover:bg-rose-50 hover:text-[#e31c24] disabled:cursor-not-allowed disabled:opacity-30">
                   <Trash2 className="h-4 w-4" />
                 </button>
 
@@ -1710,6 +1863,48 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
                 </select>
               </div>
             </div>
+            {!publicAccess && (
+              <div className={`flex flex-wrap items-center gap-3 rounded-lg border-2 p-3 sm:col-span-2 ${rush ? 'border-fuchsia-500 bg-fuchsia-50' : 'border-slate-200 bg-white'}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !rush;
+                    setRush(next);
+                    if (next) setDeliveryDate(toIsoDay(new Date()));
+                  }}
+                  aria-pressed={rush}
+                  className={`min-h-[44px] rounded-lg px-4 text-sm font-black ${rush ? 'bg-fuchsia-600 text-white' : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}
+                >
+                  ⚡ Ultraspoed {rush ? 'AAN' : 'uit'}
+                </button>
+                {rush && (
+                  <>
+                    <label className="flex items-center gap-2 text-sm font-bold">
+                      Klaar om
+                      <input type="time" value={readyTime} onChange={(event) => setReadyTime(event.target.value)} className="rounded border-0 bg-white px-2 py-2 text-sm ring-1 ring-fuchsia-300" />
+                    </label>
+                    <span className="text-xs font-semibold text-fuchsia-900">
+                      {new Date().getHours() >= RUSH_CUTOFF_HOUR && !editOrder
+                        ? `Let op: na ${RUSH_CUTOFF_HOUR}:00 besteld, vandaag klaar is niet gegarandeerd. Overleg met de klant.`
+                        : 'Voor 12:00 besteld: vandaag klaar, soms binnen een uur (afhankelijk van de planning).'}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+            {(() => {
+              const hasOffset = lines.some((line) => /offset/i.test(line.description || ''));
+              if (!hasOffset) return null;
+              const due = parseDay(deliveryDate);
+              const earliest = addWorkdays(startOfDay(new Date()), OFFSET_WORKDAYS);
+              const tooSoon = due ? due < earliest : false;
+              return (
+                <p className={`rounded-lg border p-3 text-sm font-bold sm:col-span-2 ${tooSoon || !due ? 'border-red-300 bg-red-50 text-red-900' : 'border-indigo-200 bg-indigo-50 text-indigo-900'}`}>
+                  🖨 Offset duurt 3-5 werkdagen: direct na het opslaan controleren en inplannen.
+                  {!due ? ' Vul een leverdatum in.' : tooSoon ? ` Leverdatum ${shortDate(due)} is krap: veilig is vanaf ${shortDate(earliest)}. Overleg met de klant.` : ''}
+                </p>
+              );
+            })()}
             {deliveryMethod === 'Bezorgen' && (
               <label className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 sm:col-span-2">
                 <span className="text-sm font-bold">Afleveradres:</span>
@@ -1734,6 +1929,23 @@ export default function OrderTicketWorkspace({ products, staff, onOrderCreated, 
           </button>
         </div>
       </form>
+      {tshirtDesignerIndex !== null && lines[tshirtDesignerIndex] && (
+        <Suspense fallback={<div className="fixed inset-0 z-[60] flex items-center justify-center bg-white/80 text-sm font-bold text-slate-600">T-shirtontwerper laden…</div>}>
+          <TshirtDesigner
+            mode="ticket"
+            onBack={() => setTshirtDesignerIndex(null)}
+            onAddToTicket={(result) => applyTshirtDesign(tshirtDesignerIndex, result)}
+            onQuickCalculator={() => { setCustomPanel({ index: tshirtDesignerIndex, kind: 'tshirt' }); setTshirtDesignerIndex(null); }}
+          />
+        </Suspense>
+      )}
+      {snijlijnIndex !== null && lines[snijlijnIndex] && (
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-50 p-4 sm:p-6">
+          <Suspense fallback={<div className="p-6 text-center text-sm font-bold text-slate-600">Snijlijn-maker laden…</div>}>
+            <SnijlijnMaker onBack={() => setSnijlijnIndex(null)} onApply={(result) => applySnijlijn(snijlijnIndex, result)} />
+          </Suspense>
+        </div>
+      )}
       {prepressIndex !== null && lines[prepressIndex]?.file && (
         <TicketPrepressModal
           file={lines[prepressIndex].file!}

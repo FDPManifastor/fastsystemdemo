@@ -1,3 +1,5 @@
+import { isOffsetOrder, offsetPlanned } from './statuses';
+
 export type AnyOrder = Record<string, any>;
 
 export interface ProgressStep {
@@ -14,7 +16,9 @@ const RANK: Record<string, number> = {
   'Bestanden Ontvangen': 0,
   'In Controle': 1,
   'Actie Vereist': 1,
-  'Preflight Goedgekeurd': 2,
+  'Preflight Goedgekeurd': 3,
+  'Offset Ingepland': 3,
+  Afwerking: 3,
   'In Druk': 3,
   'Klaar voor Afhalen': 4,
   Verzonden: 5,
@@ -49,14 +53,39 @@ export function orderProgress(order: AnyOrder): ProgressStep[] {
     detail: hasFile ? undefined : 'Nog geen bestand: klant vragen te uploaden (QR-code op de bon)',
   });
 
-  const approved = whoDidStatus(order, 'Preflight Goedgekeurd');
+  const approvedOld = whoDidStatus(order, 'Preflight Goedgekeurd');
+  const approved = approvedOld.when ? approvedOld : whoDidStatus(order, 'In Druk');
   steps.push({
     key: 'controle',
     label: 'Bestand gecontroleerd',
-    done: rank >= 2,
-    who: rank >= 2 ? approved.who : undefined,
-    when: rank >= 2 ? approved.when : undefined,
-    detail: order.status === 'Actie Vereist' ? 'Bestand niet in orde: klant benaderen' : rank < 2 ? 'Bestand controleren op resolutie en formaat' : undefined,
+    done: rank >= 3,
+    who: rank >= 3 ? approved.who : undefined,
+    when: rank >= 3 ? approved.when : undefined,
+    detail: order.status === 'Actie Vereist' ? 'Bestand niet in orde: klant benaderen' : rank < 3 ? 'Bestand controleren op resolutie en formaat' : undefined,
+  });
+
+  if (isOffsetOrder(order)) {
+    const planned = whoDidStatus(order, 'Offset Ingepland');
+    const isPlanned = Boolean(planned.when) || offsetPlanned(order);
+    const ref = order.production?.ref;
+    steps.push({
+      key: 'offset',
+      label: 'Offset ingepland',
+      done: isPlanned,
+      who: planned.who,
+      when: planned.when,
+      detail: isPlanned ? (ref ? `Productienummer ${ref}` : undefined) : 'Direct na de check inplannen (offset duurt 3-5 werkdagen)',
+    });
+  }
+
+  const workDone = order.workDone && typeof order.workDone === 'object' ? order.workDone : null;
+  steps.push({
+    key: 'werk',
+    label: 'Werk gedaan',
+    done: Boolean(workDone),
+    who: workDone?.by || undefined,
+    when: workDone?.at || undefined,
+    detail: workDone ? undefined : 'Zie "Wat moet er gebeuren" bovenaan de opdracht',
   });
 
   if (order.order_type === 'opdrachtbon' || order.payment_status) {
@@ -74,7 +103,7 @@ export function orderProgress(order: AnyOrder): ProgressStep[] {
   }
 
   const printed = whoDidStatus(order, 'In Druk');
-  steps.push({ key: 'druk', label: 'Gedrukt', done: rank >= 3, who: rank >= 3 ? printed.who : undefined, when: rank >= 3 ? printed.when : undefined, detail: rank < 3 ? 'Nog in de druk zetten en afwerken (snijden, vouwen)' : undefined });
+  steps.push({ key: 'druk', label: 'In productie gezet', done: rank >= 3, who: rank >= 3 ? printed.who : undefined, when: rank >= 3 ? printed.when : undefined, detail: rank < 3 ? 'Nog in productie zetten (drukken en afwerken)' : undefined });
 
   const ready = whoDidStatus(order, 'Klaar voor Afhalen');
   steps.push({ key: 'klaar', label: 'Klaargezet', done: rank >= 4, who: rank >= 4 ? ready.who : undefined, when: rank >= 4 ? ready.when : undefined, detail: rank < 4 ? 'Nog klaarzetten en label erop' : undefined });
@@ -83,10 +112,32 @@ export function orderProgress(order: AnyOrder): ProgressStep[] {
   steps.push({ key: 'klant', label: 'Klant ingelicht', done: Boolean(informed), who: informed?.by, when: informed?.date, detail: informed ? undefined : 'Klant bellen of mailen dat het klaarligt' });
 
   const handed = completedBy(order);
-  steps.push({ key: 'afgehaald', label: 'Afgehaald / verzonden', done: rank >= 5, who: rank >= 5 ? handed.who : undefined, when: rank >= 5 ? handed.when : undefined });
+  steps.push({ key: 'afgehaald', label: 'Opdracht afgerond', done: rank >= 5, who: rank >= 5 ? handed.who : undefined, when: rank >= 5 ? handed.when : undefined });
 
   return steps;
 }
 
 export const helpRequestsOf = (order: AnyOrder): any[] => (Array.isArray(order.helpRequests) ? order.helpRequests : []);
 export const openHelpFor = (order: AnyOrder, name: string) => helpRequestsOf(order).filter((item) => item.to === name && item.status === 'open');
+
+/** Korte namen voor "Nog doen" op de kaart. */
+const TODO_SHORT: Record<string, string> = {
+  bestand: 'bestand van klant',
+  controle: 'bestand checken',
+  offset: 'offset inplannen',
+  werk: 'werk uitvoeren',
+  betaling: 'betaling',
+  druk: 'in productie zetten',
+  klaar: 'klaarzetten',
+  klant: 'klant inlichten',
+  afgehaald: 'afronden',
+};
+
+/** De eerstvolgende openstaande stappen, in volgorde. */
+export function nextTodos(order: AnyOrder, max = 3): string[] {
+  if ((order.status || 'Ingediend') === 'Verzonden') return [];
+  return orderProgress(order)
+    .filter((step) => !step.done && step.key !== 'ontvangen')
+    .map((step) => TODO_SHORT[step.key] || step.label.toLowerCase())
+    .slice(0, max);
+}

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Crosshair, Loader2, Minus, Plus, Shirt, Trash2, UploadCloud } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Crosshair, Loader2, Minus, Plus, Shirt, Trash2, UploadCloud, X } from 'lucide-react';
 import { FDLogo } from '../FDLogo';
 import { BRANCH_DETAILS } from '../../utils/branches';
 import {
@@ -75,7 +75,43 @@ async function svgToPng(svg: SVGSVGElement | null, width = 900): Promise<string 
   }
 }
 
-export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
+/** Wat de ontwerper teruggeeft als hij vanuit de opdrachtbon wordt gebruikt. */
+export interface TshirtTicketResult {
+  description: string;
+  source: string;
+  total: number;
+  quantity: number;
+  widthMm: number;
+  heightMm: number;
+  printSides: 'single' | 'double';
+  /** Proefbeeld(en) per kant: het eerste wordt het hoofdbestand van de regel. */
+  proofs: File[];
+  /** De losse opdrukken (originele bestanden). */
+  designFiles: File[];
+  /** Kleur, maten en plaats/maat van elke opdruk (zonder afbeeldingen). */
+  tshirtJson: string;
+}
+
+async function dataUrlToFile(dataUrl: string, fileName: string, fileType: string) {
+  const blob = await (await fetch(dataUrl)).blob();
+  return new File([blob], fileName, { type: fileType });
+}
+
+export default function TshirtDesigner({
+  onBack,
+  mode = 'shop',
+  onAddToTicket,
+  onQuickCalculator,
+}: {
+  onBack: () => void;
+  /** 'ticket' = geopend vanaf de opdrachtbon: geen klantgegevens, wel "eigen shirt klant" en "Toevoegen aan opdrachtbon". */
+  mode?: 'shop' | 'ticket';
+  onAddToTicket?: (result: TshirtTicketResult) => void;
+  onQuickCalculator?: () => void;
+}) {
+  const ticketMode = mode === 'ticket';
+  const [ownShirts, setOwnShirts] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [color, setColor] = useState<TshirtColor>('wit');
   const [activeSide, setActiveSide] = useState<TshirtSide>('voor');
   const [designs, setDesigns] = useState<Design[]>([]);
@@ -98,7 +134,7 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
   const sideDesigns = designs.filter((design) => design.side === activeSide);
   const selected = designs.find((design) => design.id === selectedId) ?? null;
   const prints = printsFromDesigns(designs);
-  const spec: TshirtSpec = { color, sizes, prints, designFee };
+  const spec: TshirtSpec = { color, sizes, prints, designFee, ownShirts: ticketMode && ownShirts };
   const price = calculateTshirtPrice(spec);
   const quantity = price.quantity;
   const tierPrice = (design: Design) => {
@@ -111,9 +147,9 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
     if (!price.valid) return null;
     const next = TSHIRT_TIERS[price.tierIndex + 1];
     if (!next) return null;
-    const perShirt = TSHIRT_COLORS[color].price + prints.reduce((sum, print) => sum + TSHIRT_PRINT_PRICES[print.format][price.tierIndex + 1], 0);
+    const perShirt = (ticketMode && ownShirts ? 0 : TSHIRT_COLORS[color].price) + prints.reduce((sum, print) => sum + TSHIRT_PRINT_PRICES[print.format][price.tierIndex + 1], 0);
     return { count: next.min, perShirt };
-  }, [price.valid, price.tierIndex, color, prints]);
+  }, [price.valid, price.tierIndex, color, prints, ticketMode, ownShirts]);
 
   const updateDesign = (changed: PlacedDesign) => {
     setDesigns((current) => current.map((design) => (design.id === changed.id ? { ...design, ...changed } : design)));
@@ -133,7 +169,8 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
       if (totalBytes > TSHIRT_MAX_TOTAL_BYTES) throw new Error('Samen zijn de bestanden te groot (max 40 MB). Maak een bestand kleiner of lever het aan in de winkel.');
       const first = sideDesigns.length === 0;
       // Eerste opdruk groot in het midden; extra opdrukken klein op de borst of in de nek.
-      const box = first ? { width: 250, height: 300 } : { width: 90, height: 90 };
+      // Standaard binnen A4 (21 × 30 cm), zodat de eerste opdruk niet ongemerkt in de A3-prijs valt.
+      const box = first ? { width: 210, height: 297 } : { width: 90, height: 90 };
       const ratio = image.pixelWidth / image.pixelHeight;
       let widthMm = ratio > box.width / box.height ? box.width : box.height * ratio;
       let heightMm = widthMm / ratio;
@@ -181,6 +218,60 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
 
   const canContinue = price.valid && designs.length > 0;
 
+  const designData = () => designs.map((design) => {
+    const checks = checksFor(design);
+    return {
+      id: design.id,
+      side: design.side,
+      xMm: design.xMm,
+      yMm: design.yMm,
+      widthMm: design.widthMm,
+      heightMm: design.heightMm,
+      fileName: design.image.fileName,
+      pixelWidth: design.pixelWidth,
+      pixelHeight: design.pixelHeight,
+      dpi: effectiveDpi(design.image, design.widthMm),
+      check: worstLevel(checks),
+      checkNotes: checks.filter((item) => item.level !== 'ok').map((item) => item.text),
+    };
+  });
+
+  /** Opdrachtbon: prijs, proefbeelden en losse opdrukken teruggeven aan de bon. */
+  const addToTicket = async () => {
+    if (!canContinue || !onAddToTicket) return;
+    setAdding(true);
+    setFileError('');
+    try {
+      setSelectedId(null);
+      const proofs: File[] = [];
+      for (const side of SIDES) {
+        if (!designs.some((design) => design.side === side)) continue;
+        const dataUrl = await svgToPng(proofRefs.current[side]);
+        if (dataUrl) proofs.push(await dataUrlToFile(dataUrl, `T-shirt proef ${sideLabel(side).toLowerCase()}.png`, 'image/png'));
+      }
+      const designFiles = await Promise.all(designs.map((design, index) => dataUrlToFile(design.image.dataUrl, `Opdruk ${index + 1} ${design.side} - ${design.image.fileName}`.slice(0, 180), design.image.fileType)));
+      const first = designs[0];
+      const bothSides = designs.some((design) => design.side === 'voor') && designs.some((design) => design.side === 'achter');
+      const placement = designs.map((design, index) => `${index + 1}. ${design.side} ${cm(design.widthMm)}×${cm(design.heightMm)} cm`).join('; ');
+      onAddToTicket({
+        description: price.description,
+        source: `${price.source} · ${placement}`.slice(0, 300),
+        total: price.total,
+        quantity: price.quantity,
+        widthMm: Math.max(1, Math.round(first.widthMm)),
+        heightMm: Math.max(1, Math.round(first.heightMm)),
+        printSides: bothSides ? 'double' : 'single',
+        proofs,
+        designFiles,
+        tshirtJson: JSON.stringify({ spec: { color, sizes, designFee, ownShirts }, designs: designData() }),
+      });
+    } catch {
+      setFileError('Het ontwerp kon niet worden toegevoegd. Probeer het opnieuw.');
+    } finally {
+      setAdding(false);
+    }
+  };
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setSubmitError('');
@@ -198,23 +289,6 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
         if (dataUrl) proofs.push({ side, fileName: `Proef ${sideLabel(side).toLowerCase()}.png`, fileType: 'image/png', dataUrl });
       }
       const first = designs[0];
-      const designData = designs.map((design) => {
-        const checks = checksFor(design);
-        return {
-          id: design.id,
-          side: design.side,
-          xMm: design.xMm,
-          yMm: design.yMm,
-          widthMm: design.widthMm,
-          heightMm: design.heightMm,
-          fileName: design.image.fileName,
-          pixelWidth: design.pixelWidth,
-          pixelHeight: design.pixelHeight,
-          dpi: effectiveDpi(design.image, design.widthMm),
-          check: worstLevel(checks),
-          checkNotes: checks.filter((item) => item.level !== 'ok').map((item) => item.text),
-        };
-      });
       const orderData = {
         branch: customer.branch,
         clientName: customer.name.trim(),
@@ -229,7 +303,7 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
         customWidth: Math.max(1, Math.round(first.widthMm)),
         customHeight: Math.max(1, Math.round(first.heightMm)),
         printSides: designs.some((design) => design.side === 'achter') && designs.some((design) => design.side === 'voor') ? 'double' : 'single',
-        tshirt_json: JSON.stringify({ spec: { color, sizes, designFee }, designs: designData }),
+        tshirt_json: JSON.stringify({ spec: { color, sizes, designFee }, designs: designData() }),
       };
       const tshirtFiles = designs.map((design) => ({ designId: design.id, fileName: design.image.fileName, fileType: design.image.fileType, dataUrl: design.image.dataUrl }));
 
@@ -252,7 +326,18 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
   const selectedChecks = selected ? checksFor(selected) : [];
 
   return (
-    <div className="min-h-screen bg-slate-100 font-sans text-slate-900">
+    <div className={ticketMode ? 'fixed inset-0 z-[60] overflow-y-auto bg-slate-100 font-sans text-slate-900' : 'min-h-screen bg-slate-100 font-sans text-slate-900'} role={ticketMode ? 'dialog' : undefined} aria-modal={ticketMode ? true : undefined} aria-label={ticketMode ? 'T-shirt ontwerpen voor de opdrachtbon' : undefined}>
+      {ticketMode ? (
+        <header className="sticky top-0 z-10 border-b border-slate-200 bg-white">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <p className="flex items-center gap-2 text-sm font-extrabold"><Shirt className="h-4 w-4 text-[#e31c24]" /> T-shirt ontwerpen voor de opdrachtbon</p>
+            <div className="flex items-center gap-2">
+              {onQuickCalculator && <button type="button" onClick={onQuickCalculator} className="min-h-[44px] rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700 hover:bg-slate-50">Alleen prijs berekenen</button>}
+              <button type="button" onClick={onBack} aria-label="Sluiten" className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"><X className="h-5 w-5" /></button>
+            </div>
+          </div>
+        </header>
+      ) : (
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-4">
@@ -262,6 +347,7 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
           <button type="button" onClick={onBack} className="min-h-[44px] rounded-lg border border-slate-200 px-4 text-xs font-bold text-slate-700 hover:bg-slate-50">&larr; Terug</button>
         </div>
       </header>
+      )}
 
       {/* Proefbeelden (onzichtbaar), worden bij het bestellen als PNG meegestuurd. */}
       <div aria-hidden="true" style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden' }}>
@@ -398,6 +484,12 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
                 {/* Kleur */}
                 <div className="space-y-2">
                   <p className="text-sm font-bold text-slate-700">Kleur <span className="font-medium text-slate-500">(korte mouw)</span></p>
+                  {ticketMode && (
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <input type="checkbox" checked={ownShirts} onChange={(event) => setOwnShirts(event.target.checked)} className="h-4 w-4 accent-[#e31c24]" />
+                      Klant levert eigen shirts aan (alleen bedrukking)
+                    </label>
+                  )}
                   <div className="flex gap-3">
                     {(Object.keys(TSHIRT_COLORS) as TshirtColor[]).map((option) => (
                       <button key={option} type="button" onClick={() => setColor(option)} aria-pressed={color === option} aria-label={TSHIRT_COLORS[option].name} className={`flex h-12 w-12 items-center justify-center rounded-full border-2 ${color === option ? 'border-sky-700 ring-2 ring-sky-700 ring-offset-2' : 'border-slate-300'}`} style={{ background: TSHIRT_COLORS[option].hex }}>
@@ -442,10 +534,17 @@ export default function TshirtDesigner({ onBack }: { onBack: () => void }) {
                   ) : <p className="text-xs text-slate-500">{price.warning}</p>}
                 </div>
 
+                {ticketMode ? (
+                  <button type="button" disabled={!canContinue || adding} onClick={addToTicket} className="flex min-h-[56px] w-full items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-[#e31c24] to-[#b8141a] px-6 text-lg font-extrabold text-white shadow-lg disabled:cursor-not-allowed disabled:opacity-50">
+                    <span className="flex items-center gap-2">{adding && <Loader2 className="h-5 w-5 animate-spin" />} Toevoegen aan opdrachtbon</span>
+                    <span className="tabular-nums">{money(price.valid ? price.total : 0)}</span>
+                  </button>
+                ) : (
                 <button type="button" disabled={!canContinue} onClick={() => { setSelectedId(null); setStep('details'); }} className="flex min-h-[56px] w-full items-center justify-between rounded-2xl bg-gradient-to-r from-[#e31c24] to-[#b8141a] px-6 text-lg font-extrabold text-white shadow-lg disabled:cursor-not-allowed disabled:opacity-50">
                   <span>Bestellen</span>
                   <span className="tabular-nums">{money(price.valid ? price.total : 0)}</span>
                 </button>
+                )}
               </>
             ) : (
               <form onSubmit={submit} className="space-y-4">
