@@ -4252,6 +4252,9 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                         const qrKey = `${order.id}:${line.id || index}`;
                                         const uploadUrl = line.uploadToken ? `${window.location.origin}/klantportal?token=${encodeURIComponent(line.uploadToken)}` : '';
                                         const lineTotal = typeof line.fixedTotal === 'number' ? line.fixedTotal : Number(line.quantity) * Number(line.unitPrice) * (line.vatIncluded ? 1 : 1.21);
+                                        // Bestanden die de klant in de webshop heeft geüpload: link om ze daar te openen.
+                                        const webshopLinks: { url: string; fileName: string }[] = (Array.isArray((order as any).webshopFiles) ? (order as any).webshopFiles : [])
+                                          .filter((file: any) => file && typeof file.url === 'string' && file.url.startsWith('https://') && ((line.id && file.productLineId === line.id) || ticketLines.length === 1));
                                         const fileState = !first
                                           ? { label: 'Nog geen bestand', tone: 'bg-red-100 text-red-900' }
                                           : first.prepress
@@ -4274,6 +4277,11 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                   {line.priceSource ? `${line.widthMm && line.heightMm ? ' · ' : ''}prijs: ${line.priceSource}` : ''}
                                                 </p>
                                                 {line.prepressNote && <p className="text-xs text-emerald-700">Pre-press: {line.prepressNote}</p>}
+                                                {webshopLinks.map((file) => (
+                                                  <a key={file.url} href={file.url} target="_blank" rel="noopener noreferrer" className="mt-1 mr-1.5 inline-flex min-h-[32px] items-center rounded-md border border-blue-300 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 underline hover:bg-blue-100">
+                                                    Open bestand uit webshop: {String(file.fileName || 'bestand')}
+                                                  </a>
+                                                ))}
                                                 {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
                                               </div>
                                               <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${fileState.tone}`}>{fileState.label}</span>

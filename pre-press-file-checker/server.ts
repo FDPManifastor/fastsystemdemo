@@ -818,11 +818,14 @@ async function startServer() {
     const deadline = Date.now() + 40000;
     const fetched: { productLine: any; fileName: string; fileType: string; data: Buffer }[] = [];
     const problems: string[] = [];
+    // De links zelf worden altijd bij de opdracht bewaard, zodat het personeel het bestand met één klik kan openen.
+    const webshopFiles: { url: string; fileName: string; productLineId: string }[] = [];
     let total = 0;
     for (const [index, line] of lines.entries()) {
       const productLine = productLinks[index];
       if (!productLine) continue;
       for (const file of line.files) {
+        webshopFiles.push({ url: file.url, fileName: file.fileName, productLineId: String(productLine.id) });
         const result = await downloadWebshopFile(file.url, deadline);
         if ("error" in result) {
           problems.push(`${file.fileName} (${result.error}): ${file.url}`);
@@ -836,11 +839,12 @@ async function startServer() {
         fetched.push({ productLine, fileName: file.fileName, fileType: result.fileType, data: result.data });
       }
     }
-    if (!fetched.length && !problems.length) return { attached: 0, failed: 0 };
+    if (!webshopFiles.length) return { attached: 0, failed: 0 };
 
     await storage.updateOrder(orderId, (order) => {
       const now = new Date().toISOString();
       const addFiles: NewFile[] = [];
+      (order as any).webshopFiles = webshopFiles.slice(0, 100);
       order.history = Array.isArray(order.history) ? order.history : [];
       if (fetched.length) {
         const customerFiles = Array.isArray(order.customerFiles) ? order.customerFiles : [];
