@@ -42,7 +42,7 @@ export const completedBy = (order: AnyOrder) => whoDidStatus(order, 'Verzonden')
 
 export function orderProgress(order: AnyOrder): ProgressStep[] {
   const rank = statusRank(order);
-  const hasFile = (Array.isArray(order.customerFiles) && order.customerFiles.length > 0) || Boolean(order.imageSrcUrl);
+  const hasFile = (Array.isArray(order.customerFiles) && order.customerFiles.length > 0) || (Array.isArray(order.webshopFiles) && order.webshopFiles.length > 0) || Boolean(order.imageSrcUrl);
   const steps: ProgressStep[] = [];
 
   steps.push({ key: 'ontvangen', label: 'Opdracht ontvangen', done: true, who: order.assisted_by || undefined, when: order.createdAt });

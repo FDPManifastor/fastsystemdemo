@@ -73,6 +73,15 @@ De n8n-workflow "Mail Agent FD Weborders" sorteert de WooCommerce-bestelmails pe
 - Ultraspoed wordt gezet als de productnaam "Ultraspoed" bevat (de verzendregel noemt het altijd, dus die telt niet).
 - Dezelfde webshopbestelling wordt nooit twee keer aangemaakt. Mails die geen bestelling zijn krijgen `422` en maken niets aan.
 
+## Bestellingen uit de nieuwe webshop (`POST /api/integrations/webshop-orders`)
+
+De nieuwe webshop (repo `fdprinting-webshop`) stuurt elke betaalde bestelling rechtstreeks, zonder n8n. Hij wordt een bon `WEB-FD<nummer>` bij het gekozen filiaal. Code: `webshopOrders.ts`.
+
+- `WEBSHOP_KEY`: geheime sleutel (minimaal 24 tekens), dezelfde waarde als `WERKPLEK_KEY` bij de webshop. `WEBSHOP_URL`: adres van de webshop. Zonder die twee staat de koppeling uit.
+- Dezelfde bestelling opnieuw werkt de bestanden op de bestaande bon bij; er komt nooit een tweede bon.
+- Drukbestanden blijven bij de webshop en staan als link op de bon.
+- Wijzigt het team de status, dan krijgt de webshop die ook, zodat de klant hem ziet.
+
 ## Ordermeldingen (Telegram)
 
 Bij elke nieuwe order (klantenportaal, T-shirt of opdrachtbon) en bij elke statuswijziging stuurt de server een bericht naar een n8n-webhook, die het via FDPcenterBot naar Telegram doorstuurt.

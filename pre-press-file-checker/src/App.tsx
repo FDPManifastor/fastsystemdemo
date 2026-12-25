@@ -4255,7 +4255,9 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                         // Bestanden die de klant in de webshop heeft geüpload: link om ze daar te openen.
                                         const webshopLinks: { url: string; fileName: string }[] = (Array.isArray((order as any).webshopFiles) ? (order as any).webshopFiles : [])
                                           .filter((file: any) => file && typeof file.url === 'string' && file.url.startsWith('https://') && ((line.id && file.productLineId === line.id) || ticketLines.length === 1));
-                                        const fileState = !first
+                                        const fileState = !first && webshopLinks.length
+                                          ? { label: 'Bestand in webshop', tone: 'bg-emerald-100 text-emerald-900' }
+                                          : !first
                                           ? { label: 'Nog geen bestand', tone: 'bg-red-100 text-red-900' }
                                           : first.prepress
                                             ? first.prepress.ok === false ? { label: 'Check: niet in orde', tone: 'bg-rose-100 text-rose-900' } : { label: 'Gecontroleerd', tone: 'bg-emerald-100 text-emerald-900' }
