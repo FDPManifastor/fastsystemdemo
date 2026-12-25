@@ -294,6 +294,7 @@ export default function App() {
     setSearchQuery(String(order.id || order.order_number || ''));
     setAdminCategoryFilter('All');
     setOrderView('alle');
+    setOnlineOnly(false);
     setAdminSubTab('orders');
     setExpandedOrderIds(new Set([order.id]));
     fetchAdminOrders();
@@ -353,6 +354,9 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
   };
   type OrderView = 'lopend' | 'actie' | 'klaar' | 'onbetaald' | 'afgerond' | 'alle' | 'nieuw' | 'spoed' | 'offset' | 'vandaag' | 'telaat' | 'wachtklant';
   const [orderView, setOrderView] = useState<OrderView>('lopend');
+  /** Alleen bestellingen uit de webshop tonen; werkt samen met de lijsten (Nieuw, Ligt klaar, ...). */
+  const [onlineOnly, setOnlineOnly] = useState(false);
+  const isOnlineOrder = (o: any) => o.source === 'webshop';
   const [dateField, setDateField] = useState<DateField>('levering');
   const [datePreset, setDatePreset] = useState<DatePreset>('alle');
   const [dateFrom, setDateFrom] = useState('');
@@ -3935,7 +3939,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                           const lateCount = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, 'telaat')).length;
                           if (!lateCount || datePreset === 'telaat') return null;
                           return (
-                            <button type="button" onClick={() => { setDateField('levering'); setDatePreset('telaat'); setOrderView('lopend'); }} className="h-10 rounded-lg bg-red-600 px-3 text-sm font-bold text-white hover:bg-red-700">
+                            <button type="button" onClick={() => { setDateField('levering'); setDatePreset('telaat'); setOrderView('lopend'); setOnlineOnly(false); }} className="h-10 rounded-lg bg-red-600 px-3 text-sm font-bold text-white hover:bg-red-700">
                               {lateCount} te laat
                             </button>
                           );
@@ -3951,8 +3955,8 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                             {BRANCHES.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
                           </select>
                         )}
-                        {(searchQuery || datePreset !== 'alle' || adminCategoryFilter !== 'All' || orderView !== 'lopend') && (
-                          <button type="button" onClick={() => { setSearchQuery(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); setAdminCategoryFilter('All'); setOrderView('lopend'); }} className="h-10 px-2 text-sm font-semibold text-slate-500 underline hover:text-slate-900">
+                        {(searchQuery || datePreset !== 'alle' || adminCategoryFilter !== 'All' || orderView !== 'lopend' || onlineOnly) && (
+                          <button type="button" onClick={() => { setSearchQuery(''); setDatePreset('alle'); setDateFrom(''); setDateTo(''); setAdminCategoryFilter('All'); setOrderView('lopend'); setOnlineOnly(false); }} className="h-10 px-2 text-sm font-semibold text-slate-500 underline hover:text-slate-900">
                             Filters wissen
                           </button>
                         )}
@@ -3961,6 +3965,21 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                         </button>
                       </div>
                       <div className="flex flex-wrap gap-1.5 select-none">
+                        {(() => {
+                          const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && isOnlineOrder(o) && matchesOrderView(o, orderView)).length;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setOnlineOnly((on) => !on)}
+                              aria-pressed={onlineOnly}
+                              title="Alleen bestellingen uit de webshop"
+                              className={`mr-2 flex h-9 items-center gap-2 rounded-lg border px-3 text-sm font-semibold transition-colors ${onlineOnly ? 'border-emerald-700 bg-emerald-700 text-white' : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'}`}
+                            >
+                              {onlineOnly ? '✓ ' : ''}Online orders
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${onlineOnly ? 'bg-white/20 text-white' : 'bg-white text-emerald-900'}`}>{count}</span>
+                            </button>
+                          );
+                        })()}
                         {([
                           ['lopend', 'Lopend', 'bg-slate-100 text-slate-600'],
                           ['nieuw', 'Nieuw', 'bg-sky-600 text-white'],
@@ -3972,7 +3991,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                           ['afgerond', 'Afgerond', 'bg-slate-100 text-slate-600'],
                           ['alle', 'Alles', 'bg-slate-100 text-slate-600'],
                         ] as Array<[OrderView, string, string]>).map(([key, label, tone]) => {
-                          const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && matchesOrderView(o, key)).length;
+                          const count = orders.filter((o) => (branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter) && (!onlineOnly || isOnlineOrder(o)) && matchesOrderView(o, key)).length;
                           const active = orderView === key;
                           return (
                             <button
@@ -4029,7 +4048,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                         const matchesBranch = branchFilter === 'Alle' || (o.branch || 'Amsterdam') === branchFilter;
                         const matchesDate = matchesDateFilter(o, dateField, datePreset, dateFrom, dateTo);
 
-                        return matchesSearch && matchesCategory && matchesBranch && matchesDate && (sq ? true : matchesOrderView(o, orderView));
+                        return matchesSearch && (!onlineOnly || isOnlineOrder(o)) && matchesCategory && matchesBranch && matchesDate && (sq ? true : matchesOrderView(o, orderView));
                       })
                       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
                       .map((order) => {
