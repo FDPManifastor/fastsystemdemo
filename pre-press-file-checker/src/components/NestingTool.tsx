@@ -14,6 +14,8 @@ export interface NestingSource {
   /** Eindformaat uit de opdracht; anders wordt het uit het bestand gelezen. */
   widthMm?: number;
   heightMm?: number;
+  /** Afloop die zeker rondom in de pdf zit; anders wordt die uit het bestand gelezen. */
+  bleedMm?: number;
   /** Bijvoorbeeld het ordernummer. */
   label?: string;
 }
@@ -143,8 +145,16 @@ function jobsFrom(file: ArtFile, source: NestingSource): Job[] {
       widthMm = Math.max(1, round((page.width / dpi) * 25.4));
       heightMm = Math.max(1, round((page.height / dpi) * 25.4));
     }
+    let sourceBleedMm = page.bleedMm;
+    if (page.unit === 'mm' && source.bleedMm !== undefined) sourceBleedMm = source.bleedMm;
+    else if (page.unit === 'mm' && !sourceBleedMm && source.widthMm && source.heightMm) {
+      // Afwijkend formaat: rondom evenveel groter dan de maat uit de opdracht is afloop.
+      const extraW = (page.width - widthMm) / 2;
+      const extraH = (page.height - heightMm) / 2;
+      if (Math.abs(extraW - extraH) < 0.5 && extraW > 0.3 && extraW <= 10) sourceBleedMm = Math.round((extraW + extraH) * 50) / 100;
+    }
     return {
-      id: newId(), file, front, back, widthMm, heightMm, sourceBleedMm: page.bleedMm, fit: 'fill', bleedMm: DEFAULT_BLEED_MM, makeBleed: !file.hasCutLine,
+      id: newId(), file, front, back, widthMm, heightMm, sourceBleedMm, fit: 'fill', bleedMm: DEFAULT_BLEED_MM, makeBleed: !file.hasCutLine,
       label: [source.label, file.pages.length > 2 ? `pagina ${front + 1}` : ''].filter(Boolean).join(' · '),
       quantity: Math.max(1, Math.round(source.quantity || 1)), allowRotate: true, lockRatio: true,
     };

@@ -143,13 +143,14 @@ export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm?: number
   return { widthMm: round(w), heightMm: round(h), sourceBleedMm: round(sourceBleedMm) };
 }
 
-/** Zet afbeeldingen (jpg, één per zijde) als pagina's in een pdf op eindformaat plus afloop. */
-export async function imagesToPdf(images: Uint8Array[], widthMm: number, heightMm: number): Promise<Uint8Array> {
+/** Zet afbeeldingen (jpg, één per zijde, inclusief afloop) als pagina's in een pdf, met het eindformaat als TrimBox. */
+export async function imagesToPdf(images: Uint8Array[], trimWidthMm: number, trimHeightMm: number, bleedMm: number): Promise<Uint8Array> {
   const output = await PDFDocument.create();
   for (const bytes of images) {
     const image = await output.embedJpg(bytes);
-    const page = output.addPage([widthMm * MM, heightMm * MM]);
+    const page = output.addPage([(trimWidthMm + 2 * bleedMm) * MM, (trimHeightMm + 2 * bleedMm) * MM]);
     page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+    page.setTrimBox(bleedMm * MM, bleedMm * MM, trimWidthMm * MM, trimHeightMm * MM);
   }
   return output.save();
 }

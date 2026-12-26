@@ -50,7 +50,7 @@ import LiveFilePreview from './components/LiveFilePreview';
 import { FDLogo } from './components/FDLogo';
 import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
-import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, CustomerFileImposeButton, ImposeButton, fetchOrderFile, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
+import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, CustomerFileImposeButton, ImposeButton, fetchOrderFile, printRun, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
 import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
 import { currentStepIndex, customerStatusLabel, isOffsetOrder, statusLabel, statusSteps } from './utils/statuses';
 import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
@@ -1252,7 +1252,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
       pages.push(new Uint8Array(await blob.arrayBuffer()));
     }
     const { imagesToPdf } = await import('./utils/imposition');
-    const pdf = await imagesToPdf(pages, widthMm + 6, heightMm + 6);
+    const pdf = await imagesToPdf(pages, widthMm, heightMm, 3);
     return new File([pdf as unknown as BlobPart], `${String(order.frontFileName || order.id).replace(/\.[^.]+$/, '')}.pdf`, { type: 'application/pdf' });
   };
 
@@ -4033,7 +4033,8 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                     </p>
 
                 {/* Order Cards Flow */}
-                {isLoadingOrders ? (
+                {/* Bij verversen blijft de lijst staan, anders sluit een open imposeerscherm. */}
+                {isLoadingOrders && orders.length === 0 ? (
                   <div className="text-center py-16 space-y-3">
                     <RefreshCw className="w-8 h-8 text-blue-600 animate-spin mx-auto" />
                     <p className="text-xs text-slate-400 font-sans">Verbinding maken met server. Bestellingen synchroniseren...</p>
@@ -4330,6 +4331,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                       productName={line.description}
                                                       widthMm={line.widthMm}
                                                       heightMm={line.heightMm}
+                                                      quantity={printRun(line)}
                                                       me={sessionRole === 'branch' ? currentPerson : ''}
                                                       canPrepress={can('prepress')}
                                                       onChanged={fetchAdminOrders}
@@ -4340,7 +4342,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                 {can('bestanden') && lineFiles.map((file) => (
                                                   <div key={file.id} className="mt-1 flex flex-wrap items-center gap-1.5">
                                                     <span className="max-w-[16rem] truncate text-xs text-slate-700" title={file.fileName}>{file.fileName}</span>
-                                                    <CustomerFileImposeButton order={order} file={file} widthMm={line.widthMm} heightMm={line.heightMm} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />
+                                                    <CustomerFileImposeButton order={order} file={file} widthMm={line.widthMm} heightMm={line.heightMm} quantity={printRun(line)} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />
                                                   </div>
                                                 ))}
                                                 {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
@@ -4408,6 +4410,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                             widthMm={Number(order.customWidth) || 210}
                                             heightMm={Number(order.customHeight) || 297}
                                             bleedMm={3}
+                                            quantity={Number(order.clientQuantity) || 100}
                                             size="large"
                                             me={sessionRole === 'branch' ? currentPerson : ''}
                                             canPrepress={can('prepress')}
