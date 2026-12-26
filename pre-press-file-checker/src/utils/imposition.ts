@@ -143,6 +143,22 @@ export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm?: number
   return { widthMm: round(w), heightMm: round(h), sourceBleedMm: round(sourceBleedMm) };
 }
 
+/** Snijdt elke pagina af op het eindformaat plus `keepMm` afloop: drukkerstekens en overtollige afloop vallen weg. */
+export async function cropPdfToBleed(source: Uint8Array, sourceBleedMm: number, keepMm: number): Promise<Uint8Array> {
+  const document = await PDFDocument.load(source, { ignoreEncryption: true, updateMetadata: false });
+  for (const page of document.getPages()) {
+    const media = page.getMediaBox();
+    const trim = page.getTrimBox();
+    // Zonder TrimBox ligt de snijrand overal even ver van de paginarand.
+    const hasTrim = trim.width < media.width - 0.3 * MM || trim.height < media.height - 0.3 * MM;
+    const grow = (hasTrim ? keepMm : keepMm - sourceBleedMm) * MM;
+    const box = [trim.x - grow, trim.y - grow, trim.width + 2 * grow, trim.height + 2 * grow] as const;
+    page.setMediaBox(...box);
+    page.setCropBox(...box);
+  }
+  return document.save();
+}
+
 /** Zet afbeeldingen (jpg, één per zijde, inclusief afloop) als pagina's in een pdf, met het eindformaat als TrimBox. */
 export async function imagesToPdf(images: Uint8Array[], trimWidthMm: number, trimHeightMm: number, bleedMm: number): Promise<Uint8Array> {
   const output = await PDFDocument.create();

@@ -107,8 +107,8 @@ export const NODES: MapNodeInfo[] = [
   {
     id: 'imposition', layer: 'gereedschap', name: 'Imposeren (inslaan op SRA3)', status: 'Te testen na deploy', wire: 'imposition',
     summary: 'Zet meerdere exemplaren van één ontwerp op één vel.',
-    functions: ['Formaten A8 t/m A3, standaard SRA3', '5 mm tussenruimte, met of zonder snijlijnen', 'Automatisch zoveel mogelijk per vel, handmatig aanpasbaar', 'Voorbeeld en pdf-download', '“Klaar om te printen” bewaart het vel bij de opdracht', 'Knop “Imposeren” bij elk bestand van elke opdracht opent het direct, zonder eerst een pre-press check', 'Knop “Nesting” opent hetzelfde bestand in Impositie en nesting: meerdere ontwerpen, dubbelzijdig, alle papierformaten en rollen, aantal vellen'],
-    path: 'src/components/ImpositionModal.tsx, src/utils/imposition.ts, src/components/NestingTool.tsx, src/utils/nesting.ts, src/utils/nestingPdf.ts', dependsOn: ['prepress'],
+    functions: ['Formaten A8 t/m A3, standaard SRA3', '5 mm tussenruimte, met of zonder snijlijnen', 'Automatisch zoveel mogelijk per vel, handmatig aanpasbaar', 'Voorbeeld en pdf-download', '“Klaar om te printen” bewaart het vel bij de opdracht', 'Knop “Imposeren” bij elk bestand van elke opdracht opent het direct, zonder eerst een pre-press check', 'Knop “Nesting” opent hetzelfde bestand in Impositie en nesting: meerdere ontwerpen, dubbelzijdig, alle papierformaten en rollen, aantal vellen', 'Knop “Snijlijn” opent hetzelfde bestand in de Snijlijn-maker, met formaat, aantal en afloop van de opdracht al ingevuld'],
+    path: 'src/components/ImpositionModal.tsx, src/utils/imposition.ts, src/components/NestingTool.tsx, src/utils/nesting.ts, src/utils/nestingPdf.ts, src/components/snijlijn/SnijlijnMaker.tsx', dependsOn: ['prepress'],
   },
   {
     id: 'calc', layer: 'gereedschap', name: 'Prijscalculatoren', status: 'Te testen na deploy',

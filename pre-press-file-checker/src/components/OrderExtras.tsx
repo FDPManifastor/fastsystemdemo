@@ -2,10 +2,12 @@ import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'rea
 import { FileThumb, TicketPrepressModal, getUploadFileType, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, readFileAsDataUrl } from './ticket/TicketTools';
 import { createPortal } from 'react-dom';
 import type { NestingSource } from './NestingTool';
+import type { SnijlijnType } from './snijlijn/SnijlijnMaker';
 import { formatWhen, helpRequestsOf, orderProgress, type AnyOrder } from '../utils/orderProgress';
 
 const ImpositionModal = lazy(() => import('./ImpositionModal'));
 const NestingTool = lazy(() => import('./NestingTool'));
+const SnijlijnMaker = lazy(() => import('./snijlijn/SnijlijnMaker'));
 
 type Act = (body: Record<string, unknown>) => Promise<boolean>;
 
@@ -642,7 +644,7 @@ async function sendJson(path: string, body: Record<string, unknown>, me: string,
 
 /** Bewaart een ingeslagen vel bij de opdracht als "klaar om te printen". Geeft een foutmelding terug als het niet lukt. */
 async function savePrintReady(order: AnyOrder, me: string, onChanged: () => void, pdf: Uint8Array, fileName: string, note: string): Promise<string | null> {
-  if (pdf.length > 20 * 1024 * 1024) return 'Het ingeslagen bestand is groter dan 20 MB en kan niet bij de opdracht worden bewaard. Gebruik "Alleen pdf downloaden".';
+  if (pdf.length > 20 * 1024 * 1024) return 'Het bestand is groter dan 20 MB en kan niet bij de opdracht worden bewaard. Download de pdf.';
   try {
     const failure = await sendJson(`/api/orders/${encodeURIComponent(order.id)}/attachments`, { file: { fileName, fileType: 'application/pdf', dataUrl: `data:application/pdf;base64,${toBase64(pdf)}` }, label: note, printReady: true }, me);
     if (!failure) onChanged();
@@ -674,23 +676,31 @@ const IMPOSE_SIZES = {
   large: 'min-h-[40px] rounded-lg px-4 text-sm',
 };
 
-/** De tool "Impositie en nesting" over het hele scherm, met het bestand van de opdracht erin. */
-function NestingScreen({ source, onPrintReady, onClose }: { source: NestingSource; onPrintReady: (pdf: Uint8Array, fileName: string, note: string) => Promise<string | null>; onClose: () => void }) {
-  const [initial] = useState([source]);
+/** Een tool over het hele scherm, met het bestand van de opdracht erin. */
+function ToolScreen({ label, children }: { label: string; children: ReactNode }) {
   useEffect(() => {
     const before = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = before; };
   }, []);
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label={`Nesting van ${source.name}`} className="fixed inset-0 z-50 overflow-y-auto bg-slate-100">
-      <NestingTool initial={initial} onPrintReady={onPrintReady} onClose={onClose} />
+    <div role="dialog" aria-modal="true" aria-label={label} className="fixed inset-0 z-50 overflow-y-auto bg-slate-100">
+      {children}
     </div>,
     document.body,
   );
 }
 
-/** Knoppen bij een bestand van een opdracht: haalt het op en opent het direct in het imposeerscherm of in de nestingtool. */
+/** De vorm van de sticker volgens de omschrijving op de bon; de medewerker kan hem in de snijlijn-maker altijd wijzigen. */
+export function stickerShape(text: string, widthMm?: number, heightMm?: number): SnijlijnType {
+  const same = !!widthMm && widthMm === heightMm;
+  if (/vrije vorm|contour|uitgesneden|op vorm/i.test(text) || !widthMm || !heightMm) return 'free';
+  if (/\b(afgeronde|ronde) hoeken\b|afgeronde rechthoek/i.test(text)) return 'rrect';
+  if (/\b(rond|ronde|cirkel|ovaal|ovale)\b/i.test(text)) return same ? 'circle' : 'ellipse';
+  return same ? 'square' : 'rect';
+}
+
+/** Knoppen bij een bestand van een opdracht: haalt het op en opent het direct in het imposeerscherm, de nestingtool of de snijlijn-maker. */
 export function ImposeButton({ order, fileName, load, productName, widthMm, heightMm, bleedMm, quantity, size = 'small', me, canPrepress, onChanged }: {
   order: AnyOrder;
   fileName: string;
@@ -708,12 +718,13 @@ export function ImposeButton({ order, fileName, load, productName, widthMm, heig
   canPrepress: boolean;
   onChanged: () => void;
 }) {
-  const [busy, setBusy] = useState<'' | 'impose' | 'nest'>('');
+  const [busy, setBusy] = useState<'' | 'impose' | 'nest' | 'cut'>('');
   const [error, setError] = useState('');
-  const [nesting, setNesting] = useState<NestingSource | null>(null);
+  const [nesting, setNesting] = useState<NestingSource[] | null>(null);
+  const [cutting, setCutting] = useState<{ file: File; widthMm?: number; heightMm?: number; bleedMm?: number } | null>(null);
   const [artwork, setArtwork] = useState<{ file: File; width?: number; height?: number; sourceBleedMm: number } | null>(null);
 
-  const open = async (tool: 'impose' | 'nest') => {
+  const open = async (tool: 'impose' | 'nest' | 'cut') => {
     setBusy(tool);
     setError('');
     try {
@@ -721,7 +732,7 @@ export function ImposeButton({ order, fileName, load, productName, widthMm, heig
       const known = Number(widthMm) > 0 && Number(heightMm) > 0;
       let width = known ? Number(widthMm) : undefined, height = known ? Number(heightMm) : undefined;
       if (tool === 'nest') {
-        setNesting({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), quantity, widthMm: width, heightMm: height, bleedMm, label: String(order.order_number || order.id) });
+        setNesting([{ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), quantity, widthMm: width, heightMm: height, bleedMm, label: String(order.order_number || order.id) }]);
         return;
       }
       let sourceBleedMm = 0;
@@ -736,6 +747,18 @@ export function ImposeButton({ order, fileName, load, productName, widthMm, heig
         const image = await createImageBitmap(file);
         if (image.width > image.height !== width > height) [width, height] = [height, width];
         image.close();
+      }
+      if (tool === 'cut') {
+        // De snijlijn-maker werkt met 0,5 tot 3 mm afloop, in stappen van een halve mm.
+        const inFile = file.type === 'application/pdf' ? sourceBleedMm : bleedMm ?? 0;
+        const keep = Math.min(3, Math.floor(inFile * 2 + 0.1) / 2);
+        let art = file;
+        if (keep > 0 && file.type === 'application/pdf') {
+          const { cropPdfToBleed } = await import('../utils/imposition');
+          art = new File([await cropPdfToBleed(new Uint8Array(await file.arrayBuffer()), inFile, keep)], file.name, { type: file.type });
+        }
+        setCutting({ file: art, widthMm: width, heightMm: height, bleedMm: keep || undefined });
+        return;
       }
       setArtwork({ file, width, height, sourceBleedMm });
     } catch (reason) {
@@ -753,10 +776,28 @@ export function ImposeButton({ order, fileName, load, productName, widthMm, heig
       <button type="button" disabled={!canPrepress || !!busy} onClick={() => open('nest')} title={canPrepress ? `${fileName} openen in Impositie en nesting` : 'Nesting mag alleen met het recht “Pre-press”. Vraag de beheerder.'} className={`inline-flex items-center justify-center bg-slate-900 font-bold text-white hover:bg-slate-700 disabled:opacity-50 ${IMPOSE_SIZES[size]}`}>
         {busy === 'nest' ? 'Bestand ophalen…' : 'Nesting'}
       </button>
+      <button type="button" disabled={!canPrepress || !!busy} onClick={() => open('cut')} title={canPrepress ? `${fileName} openen in de snijlijn-maker` : 'De snijlijn-maker mag alleen met het recht “Pre-press”. Vraag de beheerder.'} className={`inline-flex items-center justify-center bg-[#c4006a] font-bold text-white hover:bg-[#9d0055] disabled:opacity-50 ${IMPOSE_SIZES[size]}`}>
+        {busy === 'cut' ? 'Bestand ophalen…' : 'Snijlijn'}
+      </button>
       {error && <p role="alert" className="w-full text-xs font-semibold text-rose-700">{error}</p>}
       {nesting && (
         <Suspense fallback={null}>
-          <NestingScreen source={nesting} onPrintReady={(pdf, name, note) => savePrintReady(order, me, onChanged, pdf, name, note)} onClose={() => setNesting(null)} />
+          <ToolScreen label={`Nesting van ${nesting[0].name}`}>
+            <NestingTool initial={nesting} onPrintReady={(pdf, name, note) => savePrintReady(order, me, onChanged, pdf, name, note)} onClose={() => setNesting(null)} />
+          </ToolScreen>
+        </Suspense>
+      )}
+      {cutting && (
+        <Suspense fallback={null}>
+          <ToolScreen label={`Snijlijn van ${cutting.file.name}`}>
+            <div className="p-4 sm:p-6">
+              <SnijlijnMaker
+                initial={{ ...cutting, quantity, type: stickerShape(productName || '', cutting.widthMm, cutting.heightMm), material: /transparant|doorzichtig/i.test(productName || '') ? 'transparant' : 'wit' }}
+                onPrintReady={(pdf, name, note) => savePrintReady(order, me, onChanged, pdf, name, note)}
+                onBack={() => setCutting(null)}
+              />
+            </div>
+          </ToolScreen>
         </Suspense>
       )}
       {artwork && (

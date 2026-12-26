@@ -30,8 +30,16 @@ export interface SnijlijnApplied {
 
 interface Props {
   onBack?: () => void;
-  /** Uit een opdrachtbon: begin met deze gegevens. */
-  initial?: { type?: SnijlijnType; widthMm?: number; heightMm?: number; quantity?: number; material?: SnijlijnMaterial };
+  /** Uit een opdrachtbon of opdracht: begin met deze gegevens. */
+  initial?: {
+    type?: SnijlijnType; widthMm?: number; heightMm?: number; quantity?: number; material?: SnijlijnMaterial;
+    /** Het bestand van de opdracht, dat direct wordt geopend. */
+    file?: File;
+    /** Afloop die al rondom in dat bestand zit. */
+    bleedMm?: number;
+  };
+  /** Bewaart het bestand met snijlijn bij de opdracht. Geeft een foutmelding terug als het niet lukt. */
+  onPrintReady?: (pdf: Uint8Array, fileName: string, note: string) => Promise<string | null>;
   /** Als dit er is, komt er een knop "Overnemen in regel". */
   onApply?: (applied: SnijlijnApplied) => void;
 }
@@ -131,14 +139,14 @@ const sectionTitle = 'text-[11px] font-extrabold uppercase tracking-wider text-s
 /* ------------------------------------------------------------------ */
 /* Component                                                            */
 /* ------------------------------------------------------------------ */
-export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
+export default function SnijlijnMaker({ onBack, initial, onApply, onPrintReady }: Props) {
   const [material, setMaterial] = useState<SnijlijnMaterial>(initial?.material ?? 'wit');
   const [type, setType] = useState<SnijlijnType>(initial?.type ?? 'circle');
   const [w, setW] = useState<number>(initial?.widthMm ?? 50);
   const [h, setH] = useState<number>(initial?.heightMm ?? initial?.widthMm ?? 50);
   const [r, setR] = useState<number>(5);
   const [qty, setQty] = useState<number>(initial?.quantity ?? 1);
-  const [bleed, setBleed] = useState<number>(2);
+  const [bleed, setBleed] = useState<number>(initial?.bleedMm ?? 2);
   const [wit, setWit] = useState<number>(2);
   const [join, setJoin] = useState<boolean>(false);
   const [tight, setTight] = useState<string>('normaal');
@@ -147,9 +155,11 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
   const [dy, setDy] = useState<number>(0);
   const [bg, setBg] = useState<string>('#ffffff');
   const [showCut, setShowCut] = useState<boolean>(true);
-  const [priceOn, setPriceOn] = useState<boolean>(!onApply ? true : true);
+  const [priceOn, setPriceOn] = useState<boolean>(!initial?.file);
 
   const [base, setBase] = useState<any>(null);
+  /** De hele pagina, zonder witte randen eraf te halen. */
+  const [page, setPage] = useState<any>(null);
   const [vector, setVector] = useState<boolean>(false);
   const [fileName, setFileName] = useState<string>('');
   const [originalFile, setOriginalFile] = useState<File | null>(null);
@@ -175,8 +185,9 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
   const sq = type === 'circle' || type === 'square';
   const box = useMemo(() => ({ W: w, H: sq ? w : h }), [w, h, sq]);
 
-  /* ---- start: voorbeeldontwerp ---- */
+  /* ---- start: het bestand van de opdracht, of anders een voorbeeldontwerp ---- */
   useEffect(() => {
+    if (initial?.file) { void useFile(initial.file); return undefined; }
     let alive = true;
     (async () => {
       const c = document.createElement('canvas'); c.width = 900; c.height = 800; const x = c.getContext('2d')!;
@@ -190,6 +201,7 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
       if (alive) setBase(CutCore.analyzeSource(img.data, img.w, img.h));
     })();
     return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /* ---- hulpfuncties die van de instellingen afhangen ---- */
@@ -203,13 +215,20 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
     shape: type, wMm: box.W, hMm: box.H, rMm: r, fit, zoom, dx, dy, bg: hex2rgb(bg), bleedMm: bleed,
   }), [type, box, r, zoom, dx, dy, bg, bleed]);
 
+  // Heeft het bestand van de opdracht al de verhouding van de sticker, dan blijft de witruimte erin staan en verandert de schaal niet.
+  const shapeBase = useMemo(() => {
+    if (!page) return base;
+    const ratio = (page.w / page.h) / ((box.W + 2 * bleed) / (box.H + 2 * bleed));
+    return Math.abs(ratio - 1) < 0.03 ? page : base;
+  }, [page, base, box, bleed]);
+
   const renderVariant = useCallback(async (v: Variant, ppmCap: number, maxPx: number) => {
     const m = Math.max(box.W, box.H) + 2 * bleed;
-    if (v.custom) return CutCore.computeShape(base, shapeSpec(v.fit!), ppmFor(m, maxPx, ppmCap), resizer);
+    if (v.custom) return CutCore.computeShape(shapeBase, shapeSpec(v.fit!), ppmFor(m, maxPx, ppmCap), resizer);
     const ws = v.wStar!;
     const p = await CutCore.prepareAt(base, ws, ppmFor(Math.max(ws, ws * base.h / base.w), maxPx, ppmCap), resizer);
     return CutCore.compute(p, specFor(v));
-  }, [base, box, bleed, shapeSpec, specFor]);
+  }, [base, shapeBase, box, bleed, shapeSpec, specFor]);
 
   /* ---- alle opmaken uitrekenen ---- */
   useEffect(() => {
@@ -245,7 +264,7 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
             if (tok !== token.current) return;
           }
           const res = v.custom
-            ? await CutCore.computeShape(base, shapeSpec(v.fit!), ppmFor(m, 420, 5), resizer)
+            ? await CutCore.computeShape(shapeBase, shapeSpec(v.fit!), ppmFor(m, 420, 5), resizer)
             : await (async () => { const p = await CutCore.prepareAt(base, v.wStar!, ppmFor(Math.max(v.wStar!, v.wStar! * base.h / base.w), 420, 5), resizer); return CutCore.compute(p, specFor(v)); })();
           if (tok !== token.current) return;
           if (res) { const cv = document.createElement('canvas'); draw(cv, res, true, 140); v.thumb = cv.toDataURL('image/png'); }
@@ -290,14 +309,14 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
   useEffect(() => { if (lastRes.current && bigRef.current) draw(bigRef.current, lastRes.current, showCut, 0); }, [showCut]);
 
   /* ---- bestand lezen ---- */
-  const loadPdfPage = async (doc: any, n: number) => {
+  const loadPdfPage = async (doc: any, n: number, f: File | null) => {
     const pg = await doc.getPage(n); const v1 = pg.getViewport({ scale: 1 });
     const s = Math.min(6, 3000 / Math.max(v1.width, v1.height)); const v = pg.getViewport({ scale: s });
     const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height);
     await pg.render({ canvasContext: c.getContext('2d')!, canvas: c, viewport: v, background: 'rgba(0,0,0,0)' }).promise;
     const img = await decode(c); const b = CutCore.analyzeSource(img.data, img.w, img.h);
     if (!b) { setMessage('Geen ontwerp gevonden op deze pagina.'); return false; }
-    setBase(b); setVector(true); return true;
+    setBase(b); setPage(f === initial?.file ? { rgba: img.data, w: img.w, h: img.h } : null); setVector(true); return true;
   };
   const useFile = async (f: File) => {
     try {
@@ -307,12 +326,12 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
         const pdfjs: any = await loadPdfJs();
         const doc = await pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
         setPdfDoc(doc); setPageNo(1);
-        if (!(await loadPdfPage(doc, 1))) return;
+        if (!(await loadPdfPage(doc, 1, f))) return;
       } else {
         setPdfDoc(null); setVector(false);
         const img = await decode(f); const b = CutCore.analyzeSource(img.data, img.w, img.h);
         if (!b) { setMessage('Geen ontwerp gevonden in dit bestand.'); return; }
-        setBase(b);
+        setBase(b); setPage(f === initial?.file ? { rgba: img.data, w: img.w, h: img.h } : null);
       }
       setFileName(f.name); setOriginalFile(f); setIsSample(false);
     } catch (e) { console.error(e); setMessage('Dit bestand kon niet gelezen worden. Probeer een PDF, PNG of JPG.'); }
@@ -336,6 +355,11 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
     if (!current) return; setBusy('PDF wordt gemaakt…');
     try { const bytes = await buildProduction(); download(`${fileBase()}.pdf`, new Blob([bytes], { type: 'application/pdf' })); setBusy(`PDF klaar (${(bytes.length / 1048576).toFixed(1)} MB).`); }
     catch (e: any) { console.error(e); setBusy(`PDF maken lukte niet: ${e.message}`); }
+  };
+  const onReady = async () => {
+    if (!current || !onPrintReady) return; setBusy('Bestand wordt bij de opdracht bewaard…');
+    try { setBusy((await onPrintReady(await buildProduction(), `${fileBase()}.pdf`, `Snijlijn (CutContour), ${dimText}, ${qty} stuks`)) || 'Opgeslagen bij de opdracht: dit bestand is klaar om te printen.'); }
+    catch (e: any) { console.error(e); setBusy(`Opslaan lukte niet: ${e.message}`); }
   };
   const onPng = () => { bigRef.current?.toBlob((b) => { if (b) download(`${fileBase()} voorbeeld.png`, b); }, 'image/png'); };
 
@@ -428,11 +452,11 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
               of klik om te kiezen (PDF, PNG, JPG, WEBP)
             </div>
             <input ref={fileInput} type="file" hidden accept="application/pdf,.pdf,image/png,image/jpeg,image/webp" onChange={(e) => { const f = e.target.files?.[0]; if (f) void useFile(f); e.target.value = ''; }} />
-            <p className="mt-1.5 break-all font-mono text-[11px] text-slate-500">{isSample ? 'Voorbeeld (getekend). Lever het ontwerp aan om te beginnen.' : fileName}</p>
+            <p className="mt-1.5 break-all font-mono text-[11px] text-slate-500">{isSample && initial?.file ? (message ? '' : 'Bestand van de opdracht wordt geopend…') : isSample ? 'Voorbeeld (getekend). Lever het ontwerp aan om te beginnen.' : fileName}</p>
             {message && <p className="mt-1 text-xs font-bold text-rose-700">{message}</p>}
             {pdfDoc && pdfDoc.numPages > 1 && (
               <label className="mt-2 block"><span className={labelCls}>Pagina van de PDF (1 t/m {pdfDoc.numPages})</span>
-                <input type="number" min={1} max={pdfDoc.numPages} value={pageNo} onChange={(e) => { const n = parseInt(e.target.value, 10); if (n >= 1 && n <= pdfDoc.numPages) { setPageNo(n); void loadPdfPage(pdfDoc, n); } }} className={`${inputCls} mt-1`} /></label>
+                <input type="number" min={1} max={pdfDoc.numPages} value={pageNo} onChange={(e) => { const n = parseInt(e.target.value, 10); if (n >= 1 && n <= pdfDoc.numPages) { setPageNo(n); void loadPdfPage(pdfDoc, n, originalFile); } }} className={`${inputCls} mt-1`} /></label>
             )}
           </section>
 
@@ -515,6 +539,9 @@ export default function SnijlijnMaker({ onBack, initial, onApply }: Props) {
                 <button type="button" onClick={apply} disabled={!ready || !price} className="rounded-lg bg-[#e31c24] px-4 py-2.5 text-sm font-extrabold text-white hover:bg-[#b8141a] disabled:cursor-not-allowed disabled:opacity-50">
                   Overnemen in regel
                 </button>
+              )}
+              {onPrintReady && (
+                <button type="button" onClick={onReady} disabled={!ready || busy.endsWith('…')} className="rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-extrabold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">Klaar om te printen</button>
               )}
               <button type="button" onClick={onPdf} disabled={!current} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-50"><Download className="h-4 w-4" /> PDF downloaden (met CutContour)</button>
               <button type="button" onClick={onPng} disabled={!current} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Voorbeeld als PNG</button>
