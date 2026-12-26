@@ -9,6 +9,7 @@ import { setupPortalAnalytics } from "./portalAnalytics";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
 import { detectSize, parseWeborderEmail, webshopUploadUrl, type WeborderLine } from "./weborder";
+import { WEBSHOP_KEY, readWebshopOrder, statusAt, webshopReady, withWebshopStatus } from "./webshopOrders";
 import { KNOWN_STATUSES, customerStatusText, statusLabel } from "./src/utils/statuses";
 import { FINISH_CHECKLIST, FINISH_STATUSES, REPRINT_CAUSES } from "./src/utils/production";
 import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
@@ -21,7 +22,7 @@ const RATE_LIMIT_MAX_REQUESTS = 120;
 const MAX_CUSTOMER_FILE_BYTES = 20 * 1024 * 1024;
 const AUTH_RATE_LIMIT_MAX_REQUESTS = 20;
 
-const storage = withOrderNotifications(createStorage());
+const storage = withWebshopStatus(withOrderNotifications(createStorage()));
 const catalog = createCatalog(storage);
 const projectMap = createProjectMap();
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -419,6 +420,78 @@ async function startServer() {
     const fileResult = await attachWebshopFiles(created.order.id, created.productUploadLinks, parsed.lines.slice(0, 100));
     console.log(`[weborders] Webshop #${parsed.orderNumber} -> ${created.order.id} (${branch}), bestanden: ${fileResult.attached} gelukt, ${fileResult.failed} mislukt`);
     return res.status(201).json({ success: true, orderId: created.order.id, orderNumber: `WEB-${parsed.orderNumber}`, branch, files: fileResult });
+  }));
+
+  // Betaalde bestellingen uit de nieuwe webshop (webshopOrders.ts). Zelfde bestelling opnieuw = bon bijwerken.
+  app.post("/api/integrations/webshop-orders", asyncRoute(async (req, res) => {
+    if (!webshopReady()) return res.status(503).json({ error: "WEBSHOP_KEY of WEBSHOP_URL is niet ingesteld op de server." });
+    if (!safeCompare(String(req.get("x-fdp-key") || "").trim(), WEBSHOP_KEY)) return res.status(401).json({ error: "Not authorized." });
+    const incoming = readWebshopOrder(req.body);
+    if (!incoming) return res.status(422).json({ error: "Ongeldige webshopbestelling." });
+    if (!isBranch(incoming.branch)) return res.status(400).json({ error: `Onbekend filiaal. Gebruik ${BRANCHES.join(", ")}.` });
+
+    const answer = (order: Order, created: boolean) =>
+      res.status(created ? 201 : 200).json({ success: true, created, orderId: order.id, status: order.status, statusAt: statusAt(order) });
+    /** Zet de bestanden op de bon. Geeft terug of er iets veranderd is. */
+    const applyFiles = (order: any) => {
+      const before: { url: string; fileName: string }[] = Array.isArray(order.webshopFiles) ? order.webshopFiles : [];
+      const added = incoming.files.filter((file) => !before.some((old) => old.url === file.url));
+      const removed = before.filter((old) => !incoming.files.some((file) => file.url === old.url));
+      // Welke regel bij welk artikel hoort, ligt vast bij het aanmaken: het team kan de bon daarna aanpassen.
+      order.webshopLines ??= JSON.parse(String(order.products_json)).map((product: any) => product.id);
+      order.webshopFiles = incoming.files.map(({ line, ...file }) => ({ ...file, productLineId: String(order.webshopLines[line] || "") }));
+      if (!added.length && !removed.length) return;
+      if (added.length && (order.status || "Ingediend") === "Ingediend") order.status = "Bestanden Ontvangen";
+      order.history = Array.isArray(order.history) ? order.history : [];
+      const now = new Date().toISOString();
+      if (added.length) order.history.push({ date: now, status: order.status, note: `Bestand uit de webshop ontvangen: ${added.map((file) => file.fileName).join(", ")}.` });
+      const warnings = added.flatMap((file) => file.warnings.map((warning) => `${file.fileName}: ${warning}`));
+      if (warnings.length) order.history.push({ date: now, status: order.status, note: `Let op bij het bestand: ${warnings.join(" | ")}`.slice(0, 1500), internal: true, by: "Webshop" });
+      if (removed.length) order.history.push({ date: now, status: order.status, note: `Klant heeft een bestand verwijderd: ${removed.map((file) => file.fileName).join(", ")}.`, internal: true, by: "Webshop" });
+    };
+
+    const dedupeKey = `webshop:${incoming.ref}`;
+    const existingId = await storage.getMeta(dedupeKey);
+    if (existingId) {
+      const updated = await storage.updateOrder(existingId, (order) => { applyFiles(order); });
+      if (updated) return answer(updated, false);
+    }
+
+    const internal = [
+      incoming.test && "TESTBETALING: er is geen echt geld betaald, niet uitvoeren.",
+      `Bestelling ${incoming.number} uit de nieuwe webshop.`,
+      incoming.paidAt && `Betaald met ${incoming.paymentMethod || "iDEAL"}.`,
+      incoming.unknownSizes.length && `Formaat niet bekend voor ${incoming.unknownSizes.join(", ")}: A4 ingevuld, controleer dit.`,
+      incoming.adminUrl && `Beheer webshop: ${incoming.adminUrl}`,
+    ].filter(Boolean).join(" ");
+    const created = await createOrder({
+      clientName: `${incoming.test ? "TEST " : ""}${incoming.customer.name}`.slice(0, 200),
+      clientEmail: incoming.customer.email,
+      clientPhone: incoming.customer.phone,
+      order_type: "opdrachtbon",
+      order_number: `WEB-${incoming.number}`,
+      contact_person: incoming.customer.name,
+      delivery_method: "Afhalen",
+      delivery_date: incoming.readyOn,
+      assisted_by: "Webshop",
+      order_status: "Nieuw",
+      payment_status: "Volledig betaald",
+      products_json: JSON.stringify(incoming.products),
+      subtotal: Math.round((incoming.total - incoming.vat) * 100) / 100,
+      vat: incoming.vat,
+      grand_total: incoming.total,
+      prepayment: incoming.total,
+      remaining: 0,
+      customer_approved: true,
+      rush: incoming.rush,
+      notes: [incoming.test ? "TEST, NIET UITVOEREN" : "", incoming.rush ? "ULTRASPOED" : ""].filter(Boolean).join(" · "),
+      internal_notes: internal.slice(0, 2000),
+    }, undefined, true, incoming.branch, { addFiles: [], fields: { source: "webshop", webshopRef: incoming.ref, webshopOrderNumber: incoming.number } });
+    if (!created) return res.status(422).json({ error: "De bestelling kon niet als opdracht worden opgeslagen." });
+    await storage.setMeta(dedupeKey, created.order.id);
+    const order = await storage.updateOrder(created.order.id, (saved) => { applyFiles(saved); });
+    console.log(`[webshop] ${incoming.number} -> ${created.order.id} (${incoming.branch}), bestanden: ${incoming.files.length}`);
+    return answer(order || created.order, true);
   }));
 
   app.use("/api", requireSameOrigin);
