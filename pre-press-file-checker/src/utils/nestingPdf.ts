@@ -1,8 +1,8 @@
 import {
-  EncryptedPDFError, PDFDocument, PDFName, clip, concatTransformationMatrix, endPath, popGraphicsState, pushGraphicsState, rectangle, rgb,
+  EncryptedPDFError, PDFArray, PDFDocument, PDFName, clip, concatTransformationMatrix, endPath, popGraphicsState, pushGraphicsState, rectangle, rgb,
 } from 'pdf-lib';
 import type { PDFImage, PDFEmbeddedPage, PDFPage } from 'pdf-lib';
-import { backLayout, backPlacement, cropMarks, usedBleed, type NestLayout, type NestOptions } from './nesting';
+import { A_SIZES, B_SIZES, backLayout, backPlacement, cropMarks, usedBleed, type NestLayout, type NestOptions } from './nesting';
 
 /**
  * Bestanden inlezen en het ingeslagen vel als pdf maken. Het originele bestand blijft ongemoeid:
@@ -36,6 +36,8 @@ export interface ArtFile {
   /** Stand volgens de camera (jpg), 1 = rechtop. */
   orientation: number;
   pages: ArtPage[];
+  /** Er zit al een CutContour-snijlijn in; dan mag het ontwerp niet vanzelf vergroot worden. */
+  hasCutLine: boolean;
 }
 
 /** Wat er getekend moet worden voor één ontwerp. */
@@ -49,19 +51,21 @@ export interface ArtJob {
   heightMm: number;
   /** Afloop die in het bestand zit, gemeten in het bestand. */
   sourceBleedMm: number;
+  /** Afloop die het ontwerp op het vel moet krijgen. */
+  bleedMm: number;
   /** 'fill': vak vullen, 'fit': hele ontwerp laten zien. */
   fit: 'fill' | 'fit';
   /** Ontwerp iets vergroten zodat er afloop ontstaat. */
   makeBleed: boolean;
 }
 
-const KNOWN_TRIMS: Array<[number, number]> = [[52, 74], [74, 105], [105, 148], [148, 210], [210, 297], [297, 420], [420, 594], [594, 841], [841, 1189], [99, 210], [85, 55], [90, 50]];
+const KNOWN_TRIMS: Array<[number, number]> = [...[...A_SIZES, ...B_SIZES].map(([, w, h]): [number, number] => [w, h]), [99, 210], [85, 55], [90, 50]];
 
 /** Herkent bijvoorbeeld 154 × 216 mm als A5 met 3 mm afloop. */
 export function guessBleed(width: number, height: number) {
   const small = Math.min(width, height);
   const large = Math.max(width, height);
-  for (const bleed of [0, 3, 2, 5]) {
+  for (const bleed of [0, 2, 3, 5]) {
     for (const trim of KNOWN_TRIMS) {
       const a = Math.min(...trim) + 2 * bleed;
       const b = Math.max(...trim) + 2 * bleed;
@@ -169,13 +173,14 @@ export async function readArtFile(id: string, name: string, bytes: Uint8Array): 
       return { pageIndex, width, height, unit: 'mm', trimWidthMm: width - 2 * bleedMm, trimHeightMm: height - 2 * bleedMm, bleedMm };
     });
     if (!pages.length) throw new Error("Deze pdf heeft geen pagina's.");
-    return { id, name, type, bytes, orientation: 1, pages };
+    const hasCutLine = document.context.enumerateIndirectObjects().some(([, object]) => object instanceof PDFArray && object.size() === 4 && String(object.get(1)) === '/CutContour');
+    return { id, name, type, bytes, orientation: 1, pages, hasCutLine };
   }
   const info = type === 'image/png' ? { ...readPng(bytes), orientation: 1 } : readJpeg(bytes);
   if (!info.width || !info.height) throw new Error('Deze afbeelding is beschadigd en kan niet worden gelezen.');
   const sideways = info.orientation >= 5;
   return {
-    id, name, type, bytes, orientation: info.orientation,
+    id, name, type, bytes, orientation: info.orientation, hasCutLine: false,
     pages: [{ pageIndex: 0, width: sideways ? info.height : info.width, height: sideways ? info.width : info.height, unit: 'px', bleedMm: 0, dpi: info.dpi }],
   };
 }
@@ -209,9 +214,10 @@ export function placeArt(job: ArtJob, page: ArtPage, gapMm: number) {
   const pick = job.fit === 'fill' ? Math.max : Math.min;
   let scale = pick(job.widthMm / trimW, job.heightMm / trimH);
   const available = page.unit === 'mm' ? job.sourceBleedMm * scale : 0;
-  let bleedMm = usedBleed(available, gapMm);
-  if (job.makeBleed && job.fit === 'fill' && bleedMm < gapMm / 2 - 0.01) {
-    bleedMm = gapMm / 2;
+  const wanted = usedBleed(job.bleedMm, gapMm);
+  let bleedMm = Math.min(available, wanted);
+  if (job.makeBleed && job.fit === 'fill' && bleedMm < wanted - 0.01) {
+    bleedMm = wanted;
     scale = Math.max(scale, (job.widthMm + 2 * bleedMm) / page.width, (job.heightMm + 2 * bleedMm) / page.height);
   }
   const width = page.width * scale;

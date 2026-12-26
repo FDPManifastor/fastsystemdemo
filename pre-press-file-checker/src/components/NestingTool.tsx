@@ -1,6 +1,6 @@
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Lock, LockOpen, Plus, Trash2, X } from 'lucide-react';
-import { backLayout, backPlacement, cropMarks, edgeInset, nest, type CutMode, type NestItem, type NestMedia, type NestOptions } from '../utils/nesting';
+import { A_SIZES, B_SIZES, DEFAULT_BLEED_MM, backLayout, backPlacement, cropMarks, edgeInset, nest, type CutMode, type NestItem, type NestMedia, type NestOptions } from '../utils/nesting';
 import { buildNestPdf, placeArt, readArtFile, type ArtFile, type ArtJob } from '../utils/nestingPdf';
 import { loadPdfJs } from '../utils/pdfLoader';
 
@@ -41,8 +41,7 @@ interface MediaPreset extends NestMedia { id: string; name: string; short: strin
 /** Machines van FD Printing Center (Notion, Machines en apparaten). De randen zijn aan te passen in het scherm. */
 export const MEDIA_PRESETS: MediaPreset[] = [
   { id: 'sra3', short: 'SRA3', name: 'Vel SRA3 (320 × 450 mm)', kind: 'sheet', widthMm: 320, heightMm: 450, marginMm: 5, cut: 'straight', marks: true },
-  { id: 'a3', short: 'A3', name: 'Vel A3 (297 × 420 mm)', kind: 'sheet', widthMm: 297, heightMm: 420, marginMm: 5, cut: 'straight', marks: true },
-  { id: 'a4', short: 'A4', name: 'Vel A4 (210 × 297 mm)', kind: 'sheet', widthMm: 210, heightMm: 297, marginMm: 5, cut: 'straight', marks: true },
+  ...[...A_SIZES, ...B_SIZES].map(([name, widthMm, heightMm]): MediaPreset => ({ id: name, short: name, name: `Vel ${name} (${widthMm} × ${heightMm} mm)`, kind: 'sheet', widthMm, heightMm, marginMm: 5, cut: 'straight', marks: true })),
   { id: 'sg3', short: 'Rol 1371', name: 'Rol Roland SG3-540 (1371 mm)', kind: 'roll', widthMm: 1371, heightMm: 3000, marginMm: 12.5, cut: 'free', marks: false },
   { id: 'by20', short: 'DTF 515', name: 'Rol Roland BY-20 DTF (515 mm)', kind: 'roll', widthMm: 515, heightMm: 3000, marginMm: 5, cut: 'free', marks: false },
   { id: 'sheet', short: 'Eigen vel', name: 'Eigen vel', kind: 'sheet', widthMm: 500, heightMm: 700, marginMm: 5, cut: 'straight', marks: true },
@@ -50,8 +49,9 @@ export const MEDIA_PRESETS: MediaPreset[] = [
 ];
 
 const SIZES: Array<[string, number, number]> = [
-  ['Visitekaartje', 85, 55], ['A8', 52, 74], ['A7', 74, 105], ['A6', 105, 148], ['DL', 99, 210], ['A5', 148, 210], ['A4', 210, 297], ['A3', 297, 420], ['A2', 420, 594], ['A1', 594, 841], ['A0', 841, 1189],
+  ['Visitekaartje', 85, 55], ['DL', 99, 210], ...A_SIZES, ...B_SIZES,
 ];
+const SIZE_GROUPS: Array<[string, Array<[string, number, number]>]> = [['A-formaten', A_SIZES], ['B-formaten', B_SIZES], ['Overig', SIZES.slice(0, 2)]];
 const TINTS = ['#dbeafe', '#fef3c7', '#dcfce7', '#fce7f3', '#ede9fe', '#ffedd5', '#cffafe', '#fee2e2'];
 
 const field = 'min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 tabular-nums focus:border-[#e31c24] focus:outline-none focus:ring-1 focus:ring-[#e31c24]';
@@ -144,7 +144,7 @@ function jobsFrom(file: ArtFile, source: NestingSource): Job[] {
       heightMm = Math.max(1, round((page.height / dpi) * 25.4));
     }
     return {
-      id: newId(), file, front, back, widthMm, heightMm, sourceBleedMm: page.bleedMm, fit: 'fill', makeBleed: false,
+      id: newId(), file, front, back, widthMm, heightMm, sourceBleedMm: page.bleedMm, fit: 'fill', bleedMm: DEFAULT_BLEED_MM, makeBleed: !file.hasCutLine,
       label: [source.label, file.pages.length > 2 ? `pagina ${front + 1}` : ''].filter(Boolean).join(' · '),
       quantity: Math.max(1, Math.round(source.quantity || 1)), allowRotate: true, lockRatio: true,
     };
@@ -185,6 +185,8 @@ const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLar
   const ratio = (page.width - inner) / (page.height - inner);
   const dpi = jobDpi(job, gapMm);
   const off = mismatch(job);
+  const placed = placeArt(job, page, gapMm);
+  const enlarged = placed.width > placeArt({ ...job, makeBleed: false }, page, gapMm).width + 0.01;
   const preset = SIZES.find(([, w, h]) => (w === job.widthMm && h === job.heightMm) || (h === job.widthMm && w === job.heightMm));
   const choose = (name: string) => {
     const size = SIZES.find(([id]) => id === name);
@@ -203,8 +205,9 @@ const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLar
           <p className="break-words text-sm font-bold leading-snug text-slate-900">{job.file.name}</p>
           {job.label && <p className="text-[13px] text-slate-600">{job.label}</p>}
           <p className="text-[13px] text-slate-600">
-            {[job.back !== null && !roll ? 'Dubbelzijdig' : 'Enkelzijdig', job.sourceBleedMm ? `${nl(job.sourceBleedMm)} mm afloop in bestand` : 'geen afloop in bestand'].join(', ')}
+            {[job.back !== null && !roll ? 'Dubbelzijdig' : 'Enkelzijdig', placed.bleedMm > 0 ? `${nl(placed.bleedMm)} mm afloop` : 'geen afloop'].join(', ')}
           </p>
+          {enlarged && <p className="text-[13px] text-slate-600">Iets vergroot om afloop te maken. Er valt rondom een klein randje weg.</p>}
         </div>
         <button type="button" onClick={onRemove} aria-label={`${job.file.name} verwijderen`} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Trash2 className="h-5 w-5" /></button>
       </div>
@@ -212,7 +215,7 @@ const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLar
       <label className="mt-3 block space-y-1"><span className={caption}>Formaat van het ontwerp</span>
         <select id={`${job.id}-maat`} value={preset?.[0] || ''} onChange={(event) => choose(event.target.value)} className={field}>
           <option value="">Eigen maat</option>
-          {SIZES.map(([name, w, h]) => <option key={name} value={name}>{name} ({w} × {h} mm)</option>)}
+          {SIZE_GROUPS.map(([group, sizes]) => <optgroup key={group} label={group}>{sizes.map(([name, w, h]) => <option key={name} value={name}>{name} ({w} × {h} mm)</option>)}</optgroup>)}
         </select></label>
       <div className="mt-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_44px_minmax(0,1fr)] items-end gap-2">
         <label className="space-y-1"><span className={caption}>Aantal</span>
@@ -235,21 +238,24 @@ const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLar
         </div>
       )}
       {dpi !== null && dpi < 150 && <p className="mt-2 rounded-lg bg-amber-50 p-2.5 text-[13px] text-amber-950">Op deze maat is de afbeelding {nl(dpi, 0)} dpi. Van dichtbij kan dat onscherp zijn.</p>}
+      {job.bleedMm > gapMm / 2 && <p className="mt-2 rounded-lg bg-amber-50 p-2.5 text-[13px] text-amber-950">Voor {nl(job.bleedMm)} mm afloop is minstens {nl(job.bleedMm * 2)} mm tussenruimte nodig.</p>}
       {tooLarge && <p role="alert" className="mt-2 rounded-lg bg-rose-50 p-2.5 text-[13px] font-semibold text-rose-900">Past niet op dit materiaal{job.allowRotate ? '' : ' zonder te draaien'} en is niet meegenomen.</p>}
       {produced > job.quantity && <p className="mt-2 text-[13px] font-semibold text-emerald-800">Je krijgt er {nl(produced, 0)}: {nl(produced - job.quantity, 0)} extra.</p>}
 
       <details className="mt-1">
         <summary className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-slate-600">Meer instellingen{dpi !== null ? ` (${nl(dpi, 0)} dpi)` : ''}</summary>
         <div className="grid grid-cols-2 gap-2 pb-1">
+          <label className="space-y-1"><span className={caption}>Afloop (mm)</span>
+            <NumberField id={`${job.id}-wil`} value={job.bleedMm} onChange={(bleedMm) => onChange({ bleedMm: Math.min(bleedMm, 20) })} /></label>
           {page.unit === 'mm' && (
-            <label className="space-y-1"><span className={caption}>Afloop in bestand (mm)</span>
+            <label className="space-y-1"><span className={caption}>Zit in bestand (mm)</span>
               <NumberField id={`${job.id}-afloop`} value={job.sourceBleedMm} onChange={(sourceBleedMm) => {
                 if (2 * sourceBleedMm < Math.min(page.width, page.height) - 1) onChange({ sourceBleedMm });
               }} /></label>
           )}
           <div className="col-span-2">
             <label className={checkRow}><input type="checkbox" checked={job.allowRotate} onChange={(event) => onChange({ allowRotate: event.target.checked })} className="h-5 w-5 accent-[#e31c24]" /> Mag gedraaid worden</label>
-            <label className={checkRow}><input type="checkbox" checked={job.makeBleed} onChange={(event) => onChange({ makeBleed: event.target.checked })} className="h-5 w-5 accent-[#e31c24]" /> Afloop maken door iets te vergroten</label>
+            <label className={checkRow}><input type="checkbox" checked={job.makeBleed} onChange={(event) => onChange({ makeBleed: event.target.checked })} className="h-5 w-5 accent-[#e31c24]" /> Ontbrekende afloop maken door iets te vergroten</label>
             {!roll && job.file.pages.length === 2 && (
               <label className={checkRow}><input type="checkbox" checked={job.back !== null} onChange={(event) => onChange({ back: event.target.checked ? 1 : null })} className="h-5 w-5 accent-[#e31c24]" /> Pagina 2 is de achterkant</label>
             )}
@@ -496,7 +502,16 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
               <fieldset>
                 <legend className={`${caption} mb-1`}>Papierformaat</legend>
                 <div className="flex flex-wrap gap-2">
-                  {MEDIA_PRESETS.map((preset) => (
+                  {([['A-formaat', A_SIZES], ['B-formaat', B_SIZES]] as const).map(([group, sizes]) => {
+                    const chosen = sizes.some(([name]) => name === mediaId);
+                    return (
+                      <select key={group} id={`${uid}-${group}`} aria-label={`Papier, ${group}`} value={chosen ? mediaId : ''} onChange={(event) => { pickMedia(event.target.value); setActive(0); }} className={`min-h-[44px] rounded-lg border px-2 text-base font-bold ${chosen ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}>
+                        <option value="" disabled>{group}</option>
+                        {sizes.map(([name, w, h]) => <option key={name} value={name}>{name} ({w} × {h} mm)</option>)}
+                      </select>
+                    );
+                  })}
+                  {MEDIA_PRESETS.filter((preset) => !SIZES.some(([name]) => name === preset.id)).map((preset) => (
                     <button key={preset.id} type="button" title={preset.name} aria-label={preset.name} aria-pressed={mediaId === preset.id} onClick={() => { pickMedia(preset.id); setActive(0); }} className={`min-h-[44px] rounded-lg border px-3 text-sm font-bold ${mediaId === preset.id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'}`}>{preset.short}</button>
                   ))}
                 </div>

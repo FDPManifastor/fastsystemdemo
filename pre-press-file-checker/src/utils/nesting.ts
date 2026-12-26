@@ -76,6 +76,16 @@ export interface NestResult {
   produced: Record<string, number>;
 }
 
+/** ISO 216, staand, in mm. */
+export const A_SIZES: Array<[string, number, number]> = [
+  ['A8', 52, 74], ['A7', 74, 105], ['A6', 105, 148], ['A5', 148, 210], ['A4', 210, 297], ['A3', 297, 420], ['A2', 420, 594], ['A1', 594, 841], ['A0', 841, 1189],
+];
+export const B_SIZES: Array<[string, number, number]> = [
+  ['B8', 62, 88], ['B7', 88, 125], ['B6', 125, 176], ['B5', 176, 250], ['B4', 250, 353], ['B3', 353, 500], ['B2', 500, 707], ['B1', 707, 1000], ['B0', 1000, 1414],
+];
+/** Afloop die een toegevoegd ontwerp standaard krijgt. */
+export const DEFAULT_BLEED_MM = 2;
+
 export const MARK_GAP_MM = 1;
 export const MARK_LENGTH_MM = 4;
 /** Een pdf-pagina kan niet langer zijn dan 14.400 punten (5.080 mm). */
@@ -272,7 +282,8 @@ export function nest(allItems: NestItem[], media: NestMedia, options: NestOption
 
   // Schatting van het aantal per vel: bij heel veel kleine stuks volstaan minder zoekroutes.
   const perSheet = Math.max(...shapes.map(({ W, H }) => (W * H) / Math.min(...types.map((type) => type.w * type.h))));
-  const busy = Math.min(perSheet, quantities.reduce((sum, count) => sum + count, 0)) > 250;
+  const wanted = options.grid || options.fillUp ? Infinity : quantities.reduce((sum, count) => sum + count, 0);
+  const busy = Math.min(perSheet, wanted) > 250;
   const strategies = strategiesFor(roll, options.cut, busy);
 
   const cost = (sheets: Sheet[]) => sheets.reduce((sum, sheet) => sum + sheet.copies * (roll ? depthOf(sheet.placed) - gap + 2 * inset : 1), 0);
@@ -299,11 +310,11 @@ export function nest(allItems: NestItem[], media: NestMedia, options: NestOption
     if (full) best = [full];
   } else if (options.fillUp && !roll) {
     best = best.map((sheet) => {
-      const wanted = types.map((_, index) => sheet.placed.filter((item) => item.type === index).length || -1);
+      const minimum = types.map((_, index) => sheet.placed.filter((item) => item.type === index).length || -1);
       let full = sheet.placed;
       for (const strategy of strategies) {
-        const attempt = fillOne(sheet.W, sheet.H, types, wanted, strategy, true);
-        const complete = wanted.every((count, index) => count < 0 || attempt.filter((item) => item.type === index).length >= count);
+        const attempt = fillOne(sheet.W, sheet.H, types, minimum, strategy, true);
+        const complete = minimum.every((count, index) => count < 0 || attempt.filter((item) => item.type === index).length >= count);
         if (complete && areaOf(attempt) > areaOf(full) + EPS) full = attempt;
       }
       return { ...sheet, placed: full };
