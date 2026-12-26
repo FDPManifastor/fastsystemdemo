@@ -31,7 +31,7 @@ const day = (value: unknown) => (typeof value === "string" && /^\d{4}-\d{2}-\d{2
 const shortDay = (value: string) => value.split("-").reverse().slice(0, 2).join("-");
 
 /** Alleen adressen van de eigen webshop. */
-function webshopUrl(value: unknown) {
+export function webshopUrl(value: unknown) {
   try {
     const url = new URL(String(value));
     return url.origin === new URL(WEBSHOP_URL).origin && !url.username && !url.password ? url.toString() : "";

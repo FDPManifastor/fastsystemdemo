@@ -5,7 +5,9 @@ import { DEFAULT_GAP_MM, PAPER_SIZES, SHEET_PRESETS, buildImposedPdf, detectPape
 
 interface ImpositionModalProps {
   /** Adres waar het originele bestand opgehaald kan worden. */
-  fileUrl: string;
+  fileUrl?: string;
+  /** Het bestand zelf, als het al is opgehaald. */
+  file?: File;
   fileName: string;
   fileType: string;
   productName?: string;
@@ -13,6 +15,8 @@ interface ImpositionModalProps {
   defaultHeightMm?: number;
   /** Bestand komt uit de pre-press check en heeft al zoveel mm afloop rondom. */
   sourceBleedMm?: number;
+  /** Afloop waarmee het scherm begint; standaard alles wat rondom in het bestand zit. */
+  defaultBleedMm?: number;
   /** Slaat het ingeslagen bestand op bij de opdracht als "klaar om te printen". Geeft een foutmelding terug als het niet lukt. */
   onPrintReady?: (pdf: Uint8Array, fileName: string, note: string) => Promise<string | null>;
   onClose: () => void;
@@ -22,7 +26,7 @@ const field = 'min-h-[44px] w-full rounded-lg border border-slate-300 bg-white p
 const label = 'block text-[11px] font-bold uppercase text-slate-500';
 
 /** Imposeren: meerdere exemplaren op één drukvel (standaard SRA3), 4 mm ruimte ertussen, met of zonder snijlijnen. */
-export default function ImpositionModal({ fileUrl, fileName, fileType, productName, defaultWidthMm, defaultHeightMm, sourceBleedMm, onPrintReady, onClose }: ImpositionModalProps) {
+export default function ImpositionModal({ fileUrl, file, fileName, fileType, productName, defaultWidthMm, defaultHeightMm, sourceBleedMm, defaultBleedMm, onPrintReady, onClose }: ImpositionModalProps) {
   const detected = detectPaperSize(productName, fileName);
   const startW = defaultWidthMm || detected?.width || 105;
   const startH = defaultHeightMm || detected?.height || 148;
@@ -34,7 +38,7 @@ export default function ImpositionModal({ fileUrl, fileName, fileType, productNa
   const [customH, setCustomH] = useState(String(Math.max(startW, startH)));
   const [sheetId, setSheetId] = useState<string>('sra3');
   const [gap, setGap] = useState(String(DEFAULT_GAP_MM));
-  const [bleed, setBleed] = useState(String(sourceBleedMm || 0));
+  const [bleed, setBleed] = useState(String(defaultBleedMm ?? (sourceBleedMm || 0)));
   const [cropMarks, setCropMarks] = useState(true);
   const [manual, setManual] = useState(false);
   const [manualColumns, setManualColumns] = useState('1');
@@ -44,23 +48,32 @@ export default function ImpositionModal({ fileUrl, fileName, fileType, productNa
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
   const [artworkUrl, setArtworkUrl] = useState('');
+  const [artworkSize, setArtworkSize] = useState<{ width: number; height: number } | null>(null);
+
+  const getFile = async (): Promise<Blob> => {
+    if (file) return file;
+    const response = await fetch(fileUrl || '', { credentials: 'include' });
+    if (!response.ok) throw new Error('Het originele bestand kon niet worden opgehaald.');
+    return response.blob();
+  };
 
   useEffect(() => {
     let active = true;
     setArtworkUrl('');
+    setArtworkSize(null);
     (async () => {
       try {
-        const response = await fetch(fileUrl, { credentials: 'include' });
-        if (!response.ok) return;
-        const blob = await response.blob();
+        const blob = await getFile();
         const loaded = await loadFilePreview(new File([blob], fileName, { type: fileType || blob.type }));
-        if (active) setArtworkUrl(loaded.url);
+        if (!active) return;
+        setArtworkSize(loaded.pageWidthMm && loaded.pageHeightMm ? { width: loaded.pageWidthMm, height: loaded.pageHeightMm } : null);
+        setArtworkUrl(loaded.url);
       } catch {
         // Zonder voorbeeldafbeelding blijft het schema met gekleurde vlakken staan.
       }
     })();
     return () => { active = false; };
-  }, [fileUrl, fileName, fileType]);
+  }, [fileUrl, file, fileName, fileType]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
@@ -108,9 +121,7 @@ export default function ImpositionModal({ fileUrl, fileName, fileType, productNa
   };
 
   const build = async () => {
-    const response = await fetch(fileUrl, { credentials: 'include' });
-    if (!response.ok) throw new Error('Het originele bestand kon niet worden opgehaald.');
-    return buildImposedPdf(new Uint8Array(await response.arrayBuffer()), fileType, settings);
+    return buildImposedPdf(new Uint8Array(await (await getFile()).arrayBuffer()), fileType, settings);
   };
 
   const download = async () => {
@@ -149,6 +160,15 @@ export default function ImpositionModal({ fileUrl, fileName, fileType, productNa
       setBusy('');
     }
   };
+
+  // Zelfde plaatsing als in de pdf: met afloop in het bestand valt de snijrand van het ontwerp op de snijrand van het vak.
+  const cellW = settings.trimWidthMm + 2 * plan.bleedMm;
+  const cellH = settings.trimHeightMm + 2 * plan.bleedMm;
+  const innerW = (artworkSize?.width || 0) - 2 * (sourceBleedMm || 0);
+  const innerH = (artworkSize?.height || 0) - 2 * (sourceBleedMm || 0);
+  const artScale = artworkSize && sourceBleedMm && innerW > 0 && innerH > 0 ? Math.max(settings.trimWidthMm / innerW, settings.trimHeightMm / innerH) : 0;
+  const artW = artScale ? artworkSize!.width * artScale : cellW;
+  const artH = artScale ? artworkSize!.height * artScale : cellH;
 
   const viewScale = 280 / Math.max(settings.sheetWidthMm || 1, settings.sheetHeightMm || 1);
   const sheetW = (settings.sheetWidthMm || 0) * viewScale;
@@ -237,8 +257,8 @@ export default function ImpositionModal({ fileUrl, fileName, fileType, productNa
                     return (
                       <g key={`${row}-${column}`}>
                         {artworkUrl ? (
-                          <svg x={x - plan.bleedMm} y={y - plan.bleedMm} width={settings.trimWidthMm + 2 * plan.bleedMm} height={settings.trimHeightMm + 2 * plan.bleedMm} viewBox="0 0 100 100" preserveAspectRatio="none" overflow="hidden">
-                            <image href={artworkUrl} x="0" y="0" width="100" height="100" preserveAspectRatio="xMidYMid slice" />
+                          <svg x={x - plan.bleedMm} y={y - plan.bleedMm} width={cellW} height={cellH} viewBox={`0 0 ${cellW} ${cellH}`} overflow="hidden">
+                            <image href={artworkUrl} x={(cellW - artW) / 2} y={(cellH - artH) / 2} width={artW} height={artH} preserveAspectRatio="xMidYMid slice" />
                           </svg>
                         ) : (
                           <rect x={x} y={y} width={settings.trimWidthMm} height={settings.trimHeightMm} fill={plan.fits ? '#e31c24' : '#f59e0b'} opacity="0.85" />

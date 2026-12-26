@@ -107,7 +107,7 @@ export const NODES: MapNodeInfo[] = [
   {
     id: 'imposition', layer: 'gereedschap', name: 'Imposeren (inslaan op SRA3)', status: 'Te testen na deploy', wire: 'imposition',
     summary: 'Zet meerdere exemplaren van één ontwerp op één vel.',
-    functions: ['Formaten A8 t/m A3, standaard SRA3', '4 mm tussenruimte, met of zonder snijlijnen', 'Automatisch zoveel mogelijk per vel, handmatig aanpasbaar', 'Voorbeeld en pdf-download', '“Klaar om te printen” bewaart het vel bij de opdracht'],
+    functions: ['Formaten A8 t/m A3, standaard SRA3', '4 mm tussenruimte, met of zonder snijlijnen', 'Automatisch zoveel mogelijk per vel, handmatig aanpasbaar', 'Voorbeeld en pdf-download', '“Klaar om te printen” bewaart het vel bij de opdracht', 'Knop “Imposeren” bij een bestand uit de webshop opent het direct, zonder eerst uploaden of pre-press check'],
     path: 'src/components/ImpositionModal.tsx, src/utils/imposition.ts', dependsOn: ['prepress'],
   },
   {

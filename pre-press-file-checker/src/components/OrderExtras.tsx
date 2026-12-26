@@ -630,6 +630,88 @@ const PAPER_FOR_CHECK = [
   { id: 'A5', width: 148, height: 210 }, { id: 'A4', width: 210, height: 297 }, { id: 'A3', width: 297, height: 420 },
 ];
 
+async function sendJson(path: string, body: Record<string, unknown>, me: string, method = 'POST'): Promise<string | null> {
+  const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ...body, actingAs: me || undefined }) });
+  if (!response.ok) return ((await response.json().catch(() => ({}))) as any).error || 'Opslaan is mislukt.';
+  return null;
+}
+
+/** Bewaart een ingeslagen vel bij de opdracht als "klaar om te printen". Geeft een foutmelding terug als het niet lukt. */
+async function savePrintReady(order: AnyOrder, me: string, onChanged: () => void, pdf: Uint8Array, fileName: string, note: string): Promise<string | null> {
+  if (pdf.length > 20 * 1024 * 1024) return 'Het ingeslagen bestand is groter dan 20 MB en kan niet bij de opdracht worden bewaard. Gebruik "Alleen pdf downloaden".';
+  try {
+    const failure = await sendJson(`/api/orders/${encodeURIComponent(order.id)}/attachments`, { file: { fileName, fileType: 'application/pdf', dataUrl: `data:application/pdf;base64,${toBase64(pdf)}` }, label: note, printReady: true }, me);
+    if (!failure) onChanged();
+    return failure;
+  } catch {
+    return 'De server is niet bereikbaar.';
+  }
+}
+
+/** Knop bij een bestand uit de webshop: haalt het op en opent het direct in het imposeerscherm. */
+export function WebshopImposeButton({ order, line, file, me, canPrepress, onChanged }: { order: AnyOrder; line: AnyOrder; file: { key: string; fileName: string }; me: string; canPrepress: boolean; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [artwork, setArtwork] = useState<{ file: File; width?: number; height?: number; sourceBleedMm: number } | null>(null);
+
+  const open = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(`/api/orders/${encodeURIComponent(order.id)}/webshop-files/${encodeURIComponent(file.key)}`, { credentials: 'include' });
+      if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as any).error || 'Het bestand kon niet worden opgehaald.');
+      const blob = await response.blob();
+      const loaded = new File([blob], file.fileName, { type: blob.type });
+      const width = Number(line.widthMm), height = Number(line.heightMm);
+      let size = width > 0 && height > 0 ? { width, height } : undefined;
+      let sourceBleedMm = 0;
+      if (size) {
+        let landscape = width > height;
+        if (blob.type === 'application/pdf') {
+          const { inspectPdfArtwork } = await import('../utils/imposition');
+          ({ landscape, sourceBleedMm } = await inspectPdfArtwork(new Uint8Array(await blob.arrayBuffer()), width, height));
+        } else {
+          const image = await createImageBitmap(blob);
+          landscape = image.width > image.height;
+          image.close();
+        }
+        // Ligt het ontwerp anders dan het product op de bon, dan volgt het vel het ontwerp.
+        if (landscape !== width > height) size = { width: height, height: width };
+      }
+      setArtwork({ file: loaded, ...size, sourceBleedMm });
+    } catch (reason) {
+      setError(reason instanceof TypeError ? 'Het bestand kon niet worden opgehaald. Probeer het opnieuw.' : reason instanceof Error ? reason.message : 'Het bestand kon niet worden geopend.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" disabled={!canPrepress || busy} onClick={open} title={canPrepress ? `${file.fileName} openen in Imposeren` : 'Imposeren mag alleen met het recht “Pre-press”. Vraag de beheerder.'} className="mt-1 mr-1.5 inline-flex min-h-[32px] items-center rounded-md bg-[#e31c24] px-3 text-xs font-bold text-white hover:bg-[#b8141a] disabled:opacity-50">
+        {busy ? 'Bestand ophalen…' : 'Imposeren'}
+      </button>
+      {error && <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">{error}</p>}
+      {artwork && (
+        <Suspense fallback={null}>
+          <ImpositionModal
+            file={artwork.file}
+            fileName={artwork.file.name}
+            fileType={artwork.file.type}
+            productName={String(line.description || '')}
+            defaultWidthMm={artwork.width}
+            defaultHeightMm={artwork.height}
+            sourceBleedMm={artwork.sourceBleedMm}
+            defaultBleedMm={Math.min(3, artwork.sourceBleedMm)}
+            onPrintReady={(pdf, fileName, note) => savePrintReady(order, me, onChanged, pdf, fileName, note)}
+            onClose={() => setArtwork(null)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 /** Bestanden van de klant: eerst pre-press check (origineel blijft bewaard), daarna imposeren. */
 export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: { order: AnyOrder; lines: AnyOrder[]; me: string; canPrepress: boolean; onChanged: () => void }) {
   const [imposeId, setImposeId] = useState<string | null>(null);
@@ -669,11 +751,7 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
     }
   };
 
-  const post = async (path: string, body: Record<string, unknown>, method = 'POST') => {
-    const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ...body, actingAs: me || undefined }) });
-    if (!response.ok) return ((await response.json().catch(() => ({}))) as any).error || 'Opslaan is mislukt.';
-    return null;
-  };
+  const post = (path: string, body: Record<string, unknown>, method = 'POST') => sendJson(path, body, me, method);
 
   const finishCheck = async (outcome: { ok: boolean; note: string; file?: File; bleedMm?: number }) => {
     if (!check) return;
@@ -693,17 +771,6 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
     setBusyId(null);
     setMessage(failure || 'Pre-press check bewaard. Het origineel blijft bewaard. Je kunt nu imposeren.');
     onChanged();
-  };
-
-  const savePrintReady = async (pdf: Uint8Array, fileName: string, note: string): Promise<string | null> => {
-    if (pdf.length > 20 * 1024 * 1024) return 'Het ingeslagen bestand is groter dan 20 MB en kan niet bij de opdracht worden bewaard. Gebruik "Alleen pdf downloaden".';
-    try {
-      const failure = await post(`/api/orders/${encodeURIComponent(order.id)}/attachments`, { file: { fileName, fileType: 'application/pdf', dataUrl: `data:application/pdf;base64,${toBase64(pdf)}` }, label: note, printReady: true });
-      if (!failure) onChanged();
-      return failure;
-    } catch {
-      return 'De server is niet bereikbaar.';
-    }
   };
 
   return (
@@ -772,7 +839,7 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
                   defaultWidthMm={processed || prepress ? (known?.width || PAPER_FOR_CHECK.find((item) => item.id === choice)?.width) : known?.width}
                   defaultHeightMm={processed || prepress ? (known?.height || PAPER_FOR_CHECK.find((item) => item.id === choice)?.height) : known?.height}
                   sourceBleedMm={processed ? Number(prepress?.bleedMm) || 0 : 0}
-                  onPrintReady={savePrintReady}
+                  onPrintReady={(pdf, fileName, note) => savePrintReady(order, me, onChanged, pdf, fileName, note)}
                   onClose={() => setImposeId(null)}
                 />
               </Suspense>

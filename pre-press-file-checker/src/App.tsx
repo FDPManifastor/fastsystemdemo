@@ -50,7 +50,7 @@ import LiveFilePreview from './components/LiveFilePreview';
 import { FDLogo } from './components/FDLogo';
 import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
-import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
+import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, WebshopImposeButton, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
 import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
 import { currentStepIndex, customerStatusLabel, isOffsetOrder, statusLabel, statusSteps } from './utils/statuses';
 import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
@@ -4272,7 +4272,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                         const uploadUrl = line.uploadToken ? `${window.location.origin}/klantportal?token=${encodeURIComponent(line.uploadToken)}` : '';
                                         const lineTotal = typeof line.fixedTotal === 'number' ? line.fixedTotal : Number(line.quantity) * Number(line.unitPrice) * (line.vatIncluded ? 1 : 1.21);
                                         // Bestanden die de klant in de webshop heeft geüpload: link om ze daar te openen.
-                                        const webshopLinks: { url: string; fileName: string }[] = (Array.isArray((order as any).webshopFiles) ? (order as any).webshopFiles : [])
+                                        const webshopLinks: { url: string; fileName: string; key: string }[] = (Array.isArray((order as any).webshopFiles) ? (order as any).webshopFiles : [])
                                           .filter((file: any) => file && typeof file.url === 'string' && file.url.startsWith('https://') && ((line.id && file.productLineId === line.id) || ticketLines.length === 1));
                                         const fileState = !first && webshopLinks.length
                                           ? { label: 'Bestand in webshop', tone: 'bg-emerald-100 text-emerald-900' }
@@ -4299,9 +4299,12 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                 </p>
                                                 {line.prepressNote && <p className="text-xs text-emerald-700">Pre-press: {line.prepressNote}</p>}
                                                 {webshopLinks.map((file) => (
-                                                  <a key={file.url} href={file.url} target="_blank" rel="noopener noreferrer" className="mt-1 mr-1.5 inline-flex min-h-[32px] items-center rounded-md border border-blue-300 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 underline hover:bg-blue-100">
+                                                  <div key={file.url} className="flex flex-wrap items-center">
+                                                  <a href={file.url} target="_blank" rel="noopener noreferrer" className="mt-1 mr-1.5 inline-flex min-h-[32px] items-center rounded-md border border-blue-300 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 underline hover:bg-blue-100">
                                                     Open bestand uit webshop: {String(file.fileName || 'bestand')}
                                                   </a>
+                                                  {can('bestanden') && <WebshopImposeButton order={order} line={line} file={file} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />}
+                                                  </div>
                                                 ))}
                                                 {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
                                               </div>
