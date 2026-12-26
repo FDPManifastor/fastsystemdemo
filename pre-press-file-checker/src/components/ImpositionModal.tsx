@@ -22,7 +22,7 @@ interface ImpositionModalProps {
 const field = 'min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 tabular-nums focus:border-[#e31c24] focus:outline-none focus:ring-1 focus:ring-[#e31c24]';
 const label = 'block text-[11px] font-bold uppercase text-slate-500';
 
-/** Imposeren: meerdere exemplaren op één drukvel (standaard SRA3), 4 mm ruimte ertussen, met of zonder snijlijnen. */
+/** Imposeren: meerdere exemplaren op één drukvel (standaard SRA3), 5 mm ruimte ertussen, met of zonder snijlijnen. */
 export default function ImpositionModal({ file, fileName, fileType, productName, defaultWidthMm, defaultHeightMm, sourceBleedMm, defaultBleedMm, onPrintReady, onClose }: ImpositionModalProps) {
   const detected = detectPaperSize(productName, fileName);
   const startW = defaultWidthMm || detected?.width || 105;

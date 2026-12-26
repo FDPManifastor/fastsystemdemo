@@ -2,6 +2,7 @@ import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef
 import { ChevronLeft, ChevronRight, Download, Lock, LockOpen, Plus, Trash2, X } from 'lucide-react';
 import { A_SIZES, B_SIZES, DEFAULT_BLEED_MM, backLayout, backPlacement, cropMarks, edgeInset, nest, withTrimEdge, type CutMode, type NestItem, type NestMedia, type NestOptions } from '../utils/nesting';
 import { buildNestPdf, placeArt, readArtFile, type ArtFile, type ArtJob } from '../utils/nestingPdf';
+import { DEFAULT_GAP_MM } from '../utils/imposition';
 import { loadPdfJs } from '../utils/pdfLoader';
 
 /** Een bestand dat meteen klaar moet staan, bijvoorbeeld uit een opdrachtbon. */
@@ -289,7 +290,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
   const [images, setImages] = useState<Record<string, string>>({});
   const [mediaId, setMediaId] = useState('sra3');
   const [media, setMedia] = useState<MediaPreset>(MEDIA_PRESETS[0]);
-  const [gapMm, setGapMm] = useState(4);
+  const [gapMm, setGapMm] = useState(DEFAULT_GAP_MM);
   const [cut, setCut] = useState<CutMode>('straight');
   const [marks, setMarks] = useState(true);
   const [fillUp, setFillUp] = useState(false);

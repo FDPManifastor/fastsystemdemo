@@ -2,7 +2,7 @@
  * Nesting: meerdere ontwerpen (ook uit verschillende opdrachten) zo op vellen of een rol leggen
  * dat er weinig afval is. Alleen rekenwerk, zonder DOM of pdf. Alle maten in mm, (0,0) is linksboven.
  *
- * De afspraken zijn gelijk aan utils/imposition.ts: ruimte van snijrand tot snijrand (standaard 4 mm)
+ * De afspraken zijn gelijk aan utils/imposition.ts: ruimte van snijrand tot snijrand (standaard 5 mm)
  * en nooit meer afloop dan de helft van die ruimte.
  */
 

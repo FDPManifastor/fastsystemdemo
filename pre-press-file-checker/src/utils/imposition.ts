@@ -13,13 +13,13 @@ export interface ImpositionSettings {
   /** Afloop rondom het ontwerp; wordt in de ruimte tussen de ontwerpen getekend. */
   bleedMm: number;
   cropMarks: boolean;
-  /** Ruimte tussen de ontwerpen (van snijrand tot snijrand). Standaard 4 mm. */
+  /** Ruimte tussen de ontwerpen (van snijrand tot snijrand). Standaard 5 mm. */
   gapMm?: number;
   /** Alleen bij een pdf die al op eindformaat + afloop is gezet (pre-press check): zoveel mm afloop zit er al rondom in het bestand. */
   sourceBleedMm?: number;
 }
 
-export const DEFAULT_GAP_MM = 4;
+export const DEFAULT_GAP_MM = 5;
 
 export const SHEET_PRESETS = [
   { id: 'sra3', name: 'SRA3 (320 × 450 mm)', width: 320, height: 450 },
