@@ -323,6 +323,15 @@ export async function buildNestPdf({ layouts, jobs, options, flip, cutContour, r
       const paths = layout.placements.map((item) => `${f(item.xMm * MM)} ${f((layout.heightMm - item.yMm - item.heightMm) * MM)} ${f(item.widthMm * MM)} ${f(item.heightMm * MM)} re S`);
       page.node.addContentStream(output.context.register(output.context.stream(`q /CutContour CS 1 SCN 0.25 w\n${paths.join('\n')}\nQ`)));
     }
+    if (layout.placements.length === 1) {
+      // Eén ontwerp op het vel, zoals een poster: eindformaat en afloop ook voor de RIP vastleggen.
+      const [only] = side === 'front' ? layout.placements : backLayout(layout, flip).placements;
+      const job = byId.get(only.itemId);
+      const bleed = job ? bleedFor(job) : 0;
+      const bottom = layout.heightMm - only.yMm - only.heightMm;
+      page.setTrimBox(only.xMm * MM, bottom * MM, only.widthMm * MM, only.heightMm * MM);
+      page.setBleedBox((only.xMm - bleed) * MM, (bottom - bleed) * MM, (only.widthMm + 2 * bleed) * MM, (only.heightMm + 2 * bleed) * MM);
+    }
     return page;
   };
 

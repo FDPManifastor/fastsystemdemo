@@ -112,6 +112,16 @@ export function edgeInset(items: NestItem[], media: NestMedia, options: NestOpti
   return bleed + Math.max(media.marginMm, options.cropMarks ? MARK_GAP_MM + MARK_LENGTH_MM : 0);
 }
 
+/**
+ * Papier met snijrand: het gekozen formaat blijft helemaal bruikbaar en het vel wordt rondom groter
+ * voor afloop en snijtekens. Een A1 met 2 mm afloop wordt zo 608 × 855 mm.
+ */
+export function withTrimEdge(items: NestItem[], media: NestMedia, options: NestOptions): NestMedia {
+  const net = { ...media, marginMm: 0 };
+  const edge = edgeInset(items, net, options);
+  return { ...net, widthMm: media.widthMm + 2 * edge, heightMm: media.heightMm + 2 * edge };
+}
+
 const ORDER: Record<Strategy['order'], (type: PackType) => number> = {
   area: (type) => type.w * type.h,
   height: (type) => type.h,

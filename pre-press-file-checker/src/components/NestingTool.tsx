@@ -1,6 +1,6 @@
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Lock, LockOpen, Plus, Trash2, X } from 'lucide-react';
-import { A_SIZES, B_SIZES, DEFAULT_BLEED_MM, backLayout, backPlacement, cropMarks, edgeInset, nest, type CutMode, type NestItem, type NestMedia, type NestOptions } from '../utils/nesting';
+import { A_SIZES, B_SIZES, DEFAULT_BLEED_MM, backLayout, backPlacement, cropMarks, edgeInset, nest, withTrimEdge, type CutMode, type NestItem, type NestMedia, type NestOptions } from '../utils/nesting';
 import { buildNestPdf, placeArt, readArtFile, type ArtFile, type ArtJob } from '../utils/nestingPdf';
 import { loadPdfJs } from '../utils/pdfLoader';
 
@@ -36,12 +36,12 @@ interface Job extends ArtJob {
   lockRatio: boolean;
 }
 
-interface MediaPreset extends NestMedia { id: string; name: string; short: string; cut: CutMode; marks: boolean }
+interface MediaPreset extends NestMedia { id: string; name: string; short: string; cut: CutMode; marks: boolean; /** Standaard groter maken voor afloop en snijtekens. */ edge?: boolean }
 
 /** Machines van FD Printing Center (Notion, Machines en apparaten). De randen zijn aan te passen in het scherm. */
 export const MEDIA_PRESETS: MediaPreset[] = [
   { id: 'sra3', short: 'SRA3', name: 'Vel SRA3 (320 × 450 mm)', kind: 'sheet', widthMm: 320, heightMm: 450, marginMm: 5, cut: 'straight', marks: true },
-  ...[...A_SIZES, ...B_SIZES].map(([name, widthMm, heightMm]): MediaPreset => ({ id: name, short: name, name: `Vel ${name} (${widthMm} × ${heightMm} mm)`, kind: 'sheet', widthMm, heightMm, marginMm: 5, cut: 'straight', marks: true })),
+  ...[...A_SIZES, ...B_SIZES].map(([name, widthMm, heightMm]): MediaPreset => ({ id: name, short: name, name: `Vel ${name} (${widthMm} × ${heightMm} mm)`, kind: 'sheet', widthMm, heightMm, marginMm: 5, cut: 'straight', marks: true, edge: true })),
   { id: 'sg3', short: 'Rol 1371', name: 'Rol Roland SG3-540 (1371 mm)', kind: 'roll', widthMm: 1371, heightMm: 3000, marginMm: 12.5, cut: 'free', marks: false },
   { id: 'by20', short: 'DTF 515', name: 'Rol Roland BY-20 DTF (515 mm)', kind: 'roll', widthMm: 515, heightMm: 3000, marginMm: 5, cut: 'free', marks: false },
   { id: 'sheet', short: 'Eigen vel', name: 'Eigen vel', kind: 'sheet', widthMm: 500, heightMm: 700, marginMm: 5, cut: 'straight', marks: true },
@@ -177,9 +177,10 @@ interface JobCardProps {
   produced: number;
   onChange: (change: Partial<Job>) => void;
   onRemove: () => void;
+  onFitPaper: () => void;
 }
 
-const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLarge, produced, onChange, onRemove }) => {
+const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLarge, produced, onChange, onRemove, onFitPaper }) => {
   const page = job.file.pages[job.front];
   const inner = page.unit === 'mm' ? 2 * job.sourceBleedMm : 0;
   const ratio = (page.width - inner) / (page.height - inner);
@@ -239,7 +240,12 @@ const JobCard: React.FC<JobCardProps> = ({ job, tint, thumb, gapMm, roll, tooLar
       )}
       {dpi !== null && dpi < 150 && <p className="mt-2 rounded-lg bg-amber-50 p-2.5 text-[13px] text-amber-950">Op deze maat is de afbeelding {nl(dpi, 0)} dpi. Van dichtbij kan dat onscherp zijn.</p>}
       {job.bleedMm > gapMm / 2 && <p className="mt-2 rounded-lg bg-amber-50 p-2.5 text-[13px] text-amber-950">Voor {nl(job.bleedMm)} mm afloop is minstens {nl(job.bleedMm * 2)} mm tussenruimte nodig.</p>}
-      {tooLarge && <p role="alert" className="mt-2 rounded-lg bg-rose-50 p-2.5 text-[13px] font-semibold text-rose-900">Past niet op dit materiaal{job.allowRotate ? '' : ' zonder te draaien'} en is niet meegenomen.</p>}
+      {tooLarge && (
+        <div role="alert" className="mt-2 rounded-lg bg-rose-50 p-2.5 text-[13px] font-semibold text-rose-900">
+          <p>Past niet op dit papier{job.allowRotate ? '' : ' zonder te draaien'} en is niet meegenomen.</p>
+          <button type="button" onClick={onFitPaper} className="mt-2 min-h-[44px] rounded-lg bg-rose-900 px-3 text-sm font-bold text-white hover:bg-rose-950">Papier op {preset?.[0] || 'deze maat'} zetten, met snijrand</button>
+        </div>
+      )}
       {produced > job.quantity && <p className="mt-2 text-[13px] font-semibold text-emerald-800">Je krijgt er {nl(produced, 0)}: {nl(produced - job.quantity, 0)} extra.</p>}
 
       <details className="mt-1">
@@ -278,6 +284,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
   const [marks, setMarks] = useState(true);
   const [fillUp, setFillUp] = useState(false);
   const [grid, setGrid] = useState(false);
+  const [edge, setEdge] = useState(false);
   const [contour, setContour] = useState(false);
   const [repeatPages, setRepeatPages] = useState(false);
   const [flip, setFlip] = useState<'long' | 'short'>('long');
@@ -339,6 +346,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
     setMedia(preset);
     setCut(preset.cut);
     setMarks(preset.marks);
+    setEdge(!!preset.edge);
     if (preset.kind === 'sheet') setContour(false);
   };
 
@@ -351,7 +359,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
   })), [drawn, gapMm]);
 
   // Typen blijft vlot: het rekenwerk loopt achter de invoer aan. Alles wat bij elkaar hoort gaat samen mee.
-  const input = useDeferredValue(useMemo(() => ({ items, media, options, jobs: drawn }), [items, media, options, drawn]));
+  const input = useDeferredValue(useMemo(() => ({ items, chosen: media, edge, media: edge ? withTrimEdge(items, media, options) : media, options, jobs: drawn }), [items, media, edge, options, drawn]));
   const result = useMemo(() => nest(input.items, input.media, input.options), [input]);
   const apart = useMemo(() => (input.items.length < 2 || input.options.grid ? null : input.items.reduce((sum, item) => {
     const single = nest([item], input.media, { ...input.options, fillUp: false });
@@ -371,7 +379,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
   const materialRoll = input.media.kind === 'roll';
   const unit = materialRoll ? 'Stuk' : 'Vel';
   const saved = apart === null ? 0 : apart - (materialRoll ? result.lengthMm : result.sheets);
-  const stale = input.jobs !== drawn || input.media !== media || input.options !== options;
+  const stale = input.jobs !== drawn || input.chosen !== media || input.edge !== edge || input.options !== options;
 
   const materialName = (MEDIA_PRESETS.find((entry) => entry.id === mediaId)?.name || '').replace(/ \(.*/, '');
   const headline = !result.sheets ? '' : materialRoll ? `${nl(result.lengthMm / 1000, 2)} meter rol` : `${nl(result.sheets, 0)} ${result.sheets === 1 ? 'vel' : 'vellen'}`;
@@ -412,6 +420,17 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
   // Een melding over een vorige pdf klopt niet meer zodra de indeling verandert.
   useEffect(() => setMessage(''), [result]);
 
+  /** Papier op de maat van een ontwerp dat nu niet past, met ruimte voor afloop en snijtekens. */
+  const fitPaper = (job: Job) => {
+    const standard = [...A_SIZES, ...B_SIZES].find(([, w, h]) => (w === job.widthMm && h === job.heightMm) || (h === job.widthMm && w === job.heightMm));
+    pickMedia(standard?.[0] || 'sheet');
+    if (!standard) {
+      setMedia((current) => ({ ...current, widthMm: job.widthMm, heightMm: job.heightMm }));
+      setEdge(true);
+    }
+    setActive(0);
+  };
+
   const update = (id: string, change: Partial<Job>) => setJobs((current) => current.map((job) => (job.id === id ? { ...job, ...change } : job)));
 
   return (
@@ -445,7 +464,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
               <ul className="space-y-3">
                 {jobs.map((job) => (
                   <JobCard key={job.id} job={job} tint={tint(job.id)} thumb={images[`${job.file.id}:${job.front}`]} gapMm={gapMm} roll={roll} tooLarge={result.tooLarge.includes(job.id)} produced={result.produced[job.id] || 0}
-                    onChange={(change) => update(job.id, change)} onRemove={() => setJobs((current) => current.filter((entry) => entry.id !== job.id))} />
+                    onChange={(change) => update(job.id, change)} onFitPaper={() => fitPaper(job)} onRemove={() => setJobs((current) => current.filter((entry) => entry.id !== job.id))} />
                 ))}
               </ul>
             )}
@@ -461,7 +480,7 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
                 </>
               )}
               <label className="space-y-1"><span className={caption}>Tussenruimte (mm)</span><NumberField id={`${uid}-ruimte`} value={gapMm} onChange={(value) => setGapMm(Math.min(value, 100))} /></label>
-              <label className="space-y-1"><span className={caption}>Onbedrukbare rand (mm)</span><NumberField id={`${uid}-rand`} value={media.marginMm} onChange={(marginMm) => setMedia({ ...media, marginMm })} /></label>
+              {!edge && <label className="space-y-1"><span className={caption}>Onbedrukbare rand (mm)</span><NumberField id={`${uid}-rand`} value={media.marginMm} onChange={(marginMm) => setMedia({ ...media, marginMm })} /></label>}
             </div>
             <fieldset className="space-y-1">
               <legend className={caption}>Hoe snijd je het los?</legend>
@@ -474,6 +493,10 @@ export default function NestingTool({ initial, onSave, onPrintReady, notice, onC
               </div>
             </fieldset>
             <div>
+              {!roll && mediaId !== 'sra3' && (
+                <label className={checkRow}><input id={`${uid}-snijrand`} type="checkbox" checked={edge} onChange={(event) => setEdge(event.target.checked)} className="h-5 w-5 shrink-0 accent-[#e31c24]" />
+                  <span className="py-1">Papier groter maken voor de snijrand{edge && <span className="block text-[13px] font-normal text-slate-600">{nl(media.widthMm)} × {nl(media.heightMm)} wordt {nl(input.media.widthMm)} × {nl(input.media.heightMm)} mm</span>}</span></label>
+              )}
               <label className={checkRow}><input id={`${uid}-tekens`} type="checkbox" checked={marks} onChange={(event) => setMarks(event.target.checked)} className="h-5 w-5 accent-[#e31c24]" /> Snijtekens</label>
               {!roll && !grid && <label className={checkRow}><input id={`${uid}-vol`} type="checkbox" checked={fillUp} onChange={(event) => setFillUp(event.target.checked)} className="h-5 w-5 accent-[#e31c24]" /> Lege plekken vullen met extra exemplaren</label>}
               {roll && <label className={checkRow}><input id={`${uid}-contour`} type="checkbox" checked={contour} onChange={(event) => setContour(event.target.checked)} className="h-5 w-5 accent-[#e31c24]" /> Rechthoekige CutContour-lijn om elk ontwerp</label>}
