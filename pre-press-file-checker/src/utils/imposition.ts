@@ -114,8 +114,9 @@ export function planImposition(settings: ImpositionSettings): ImpositionPlan {
 /**
  * Leest uit een pdf hoe hij op het eindformaat past: ligt hij gedraaid, en hoeveel mm zit er rondom de snijrand?
  * De snijrand komt uit de TrimBox, of anders uit een pagina die rondom evenveel groter is dan het eindformaat.
+ * Zonder eindformaat geldt het formaat van de pdf zelf.
  */
-export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm: number, trimHeightMm: number) {
+export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm?: number, trimHeightMm?: number) {
   const document = await PDFDocument.load(source, { ignoreEncryption: true, updateMetadata: false });
   const page = document.getPage(0);
   const media = page.getMediaBox();
@@ -124,10 +125,12 @@ export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm: number,
   const size = (box: { width: number; height: number }) => (quarterTurn ? [box.height / MM, box.width / MM] : [box.width / MM, box.height / MM]);
   const [pageW, pageH] = size(media);
   const landscape = pageW > pageH;
-  const [w, h] = landscape === trimWidthMm > trimHeightMm || pageW === pageH ? [trimWidthMm, trimHeightMm] : [trimHeightMm, trimWidthMm];
+  const [cutW, cutH] = size(trim);
+  const long = Math.max(trimWidthMm || cutW, trimHeightMm || cutH);
+  const short = Math.min(trimWidthMm || cutW, trimHeightMm || cutH);
+  const [w, h] = landscape ? [long, short] : [short, long];
 
   const margins = [trim.x - media.x, trim.y - media.y, media.x + media.width - trim.x - trim.width, media.y + media.height - trim.y - trim.height].map((value) => value / MM);
-  const [cutW, cutH] = size(trim);
   let sourceBleedMm = 0;
   if (Math.min(...margins) > 0.3 && Math.max(...margins) - Math.min(...margins) < 0.5 && Math.abs(cutW / cutH / (w / h) - 1) < 0.02) {
     sourceBleedMm = margins[0];
@@ -136,7 +139,19 @@ export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm: number,
     const extraH = (pageH - h) / 2;
     if (Math.abs(extraW - extraH) < 0.5 && extraW > 0.3 && extraW <= 10) sourceBleedMm = (extraW + extraH) / 2;
   }
-  return { landscape, sourceBleedMm: Math.round(sourceBleedMm * 100) / 100 };
+  const round = (value: number) => Math.round(value * 100) / 100;
+  return { widthMm: round(w), heightMm: round(h), sourceBleedMm: round(sourceBleedMm) };
+}
+
+/** Zet afbeeldingen (jpg, één per zijde) als pagina's in een pdf op eindformaat plus afloop. */
+export async function imagesToPdf(images: Uint8Array[], widthMm: number, heightMm: number): Promise<Uint8Array> {
+  const output = await PDFDocument.create();
+  for (const bytes of images) {
+    const image = await output.embedJpg(bytes);
+    const page = output.addPage([widthMm * MM, heightMm * MM]);
+    page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+  }
+  return output.save();
 }
 
 /** Hoeveel graden een jpg (foto van een telefoon) met de klok mee gedraaid moet worden; pdf-lib kijkt daar zelf niet naar. */

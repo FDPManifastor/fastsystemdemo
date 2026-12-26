@@ -4,10 +4,7 @@ import { loadFilePreview } from './ticket/TicketTools';
 import { DEFAULT_GAP_MM, PAPER_SIZES, SHEET_PRESETS, buildImposedPdf, detectPaperSize, planImposition } from '../utils/imposition';
 
 interface ImpositionModalProps {
-  /** Adres waar het originele bestand opgehaald kan worden. */
-  fileUrl?: string;
-  /** Het bestand zelf, als het al is opgehaald. */
-  file?: File;
+  file: File;
   fileName: string;
   fileType: string;
   productName?: string;
@@ -26,7 +23,7 @@ const field = 'min-h-[44px] w-full rounded-lg border border-slate-300 bg-white p
 const label = 'block text-[11px] font-bold uppercase text-slate-500';
 
 /** Imposeren: meerdere exemplaren op één drukvel (standaard SRA3), 4 mm ruimte ertussen, met of zonder snijlijnen. */
-export default function ImpositionModal({ fileUrl, file, fileName, fileType, productName, defaultWidthMm, defaultHeightMm, sourceBleedMm, defaultBleedMm, onPrintReady, onClose }: ImpositionModalProps) {
+export default function ImpositionModal({ file, fileName, fileType, productName, defaultWidthMm, defaultHeightMm, sourceBleedMm, defaultBleedMm, onPrintReady, onClose }: ImpositionModalProps) {
   const detected = detectPaperSize(productName, fileName);
   const startW = defaultWidthMm || detected?.width || 105;
   const startH = defaultHeightMm || detected?.height || 148;
@@ -50,21 +47,13 @@ export default function ImpositionModal({ fileUrl, file, fileName, fileType, pro
   const [artworkUrl, setArtworkUrl] = useState('');
   const [artworkSize, setArtworkSize] = useState<{ width: number; height: number } | null>(null);
 
-  const getFile = async (): Promise<Blob> => {
-    if (file) return file;
-    const response = await fetch(fileUrl || '', { credentials: 'include' });
-    if (!response.ok) throw new Error('Het originele bestand kon niet worden opgehaald.');
-    return response.blob();
-  };
-
   useEffect(() => {
     let active = true;
     setArtworkUrl('');
     setArtworkSize(null);
     (async () => {
       try {
-        const blob = await getFile();
-        const loaded = await loadFilePreview(new File([blob], fileName, { type: fileType || blob.type }));
+        const loaded = await loadFilePreview(file);
         if (!active) return;
         setArtworkSize(loaded.pageWidthMm && loaded.pageHeightMm ? { width: loaded.pageWidthMm, height: loaded.pageHeightMm } : null);
         setArtworkUrl(loaded.url);
@@ -73,7 +62,7 @@ export default function ImpositionModal({ fileUrl, file, fileName, fileType, pro
       }
     })();
     return () => { active = false; };
-  }, [fileUrl, file, fileName, fileType]);
+  }, [file]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
@@ -121,7 +110,7 @@ export default function ImpositionModal({ fileUrl, file, fileName, fileType, pro
   };
 
   const build = async () => {
-    return buildImposedPdf(new Uint8Array(await (await getFile()).arrayBuffer()), fileType, settings);
+    return buildImposedPdf(new Uint8Array(await file.arrayBuffer()), fileType, settings);
   };
 
   const download = async () => {

@@ -50,7 +50,7 @@ import LiveFilePreview from './components/LiveFilePreview';
 import { FDLogo } from './components/FDLogo';
 import { renderPdfFile } from './utils/pdfLoader';
 // Zware onderdelen worden pas geladen als ze nodig zijn, zodat de eerste pagina sneller opent.
-import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, WebshopImposeButton, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
+import { ActionMenu, CustomerFilesBox, InfoRow, LineUploadButton, PrintReadyBox, CustomerFileImposeButton, ImposeButton, fetchOrderFile, HelpRequestBox, ExtraSpecBox, MyHelpBanner, ProgressChecklist, ProgressMini, WhoBadge, WorkTaskBox } from './components/OrderExtras';
 import { MessagePanel, OrderStatusBar } from './components/OrderStatusBar';
 import { currentStepIndex, customerStatusLabel, isOffsetOrder, statusLabel, statusSteps } from './utils/statuses';
 import { matchesDateFilter, orderUrgency as urgencyOf, URGENCY_STYLE, type DateField, type DatePreset } from './utils/deadlines';
@@ -1235,6 +1235,25 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
     } finally {
       setIsSubmittingOrder(false);
     }
+  };
+
+  /** Ontwerp uit de online ontwerptool (voor- en achterkant) als pdf op eindformaat met 3 mm afloop, gedraaid en ingepast zoals de klant koos. */
+  const designToPdf = async (order: any, widthMm: number, heightMm: number): Promise<File> => {
+    const sides = [
+      { url: order.imageSrcUrl, rotation: order.frontRotationDegrees, fit: order.frontFitMode },
+      { url: order.printSides === 'double' ? order.backImageSrcUrl : null, rotation: order.backRotationDegrees, fit: order.backFitMode },
+    ].filter((side) => side.url);
+    const pages: Uint8Array[] = [];
+    for (const side of sides) {
+      const image = await loadImage(side.url).catch(() => { throw new Error('Het ontwerp kon niet worden geladen.'); });
+      const canvas = drawImageToHighResCanvas(image, side.rotation || 0, side.fit || 'fill', widthMm, heightMm, 3, true);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.95));
+      if (!blob) throw new Error('Het ontwerp is te groot om te openen.');
+      pages.push(new Uint8Array(await blob.arrayBuffer()));
+    }
+    const { imagesToPdf } = await import('./utils/imposition');
+    const pdf = await imagesToPdf(pages, widthMm + 6, heightMm + 6);
+    return new File([pdf as unknown as BlobPart], `${String(order.frontFileName || order.id).replace(/\.[^.]+$/, '')}.pdf`, { type: 'application/pdf' });
   };
 
   const parsedFilesList = useMemo(() => {
@@ -4299,11 +4318,29 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                                 </p>
                                                 {line.prepressNote && <p className="text-xs text-emerald-700">Pre-press: {line.prepressNote}</p>}
                                                 {webshopLinks.map((file) => (
-                                                  <div key={file.url} className="flex flex-wrap items-center">
-                                                  <a href={file.url} target="_blank" rel="noopener noreferrer" className="mt-1 mr-1.5 inline-flex min-h-[32px] items-center rounded-md border border-blue-300 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 underline hover:bg-blue-100">
+                                                  <div key={file.url} className="mt-1 flex flex-wrap items-center gap-1.5">
+                                                  <a href={file.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[32px] items-center rounded-md border border-blue-300 bg-blue-50 px-2.5 text-xs font-semibold text-blue-800 underline hover:bg-blue-100">
                                                     Open bestand uit webshop: {String(file.fileName || 'bestand')}
                                                   </a>
-                                                  {can('bestanden') && <WebshopImposeButton order={order} line={line} file={file} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />}
+                                                  {can('bestanden') && !lineFiles.some((own) => own.source === 'webshop' && own.fileName === file.fileName) && (
+                                                    <ImposeButton
+                                                      order={order}
+                                                      fileName={String(file.fileName || 'bestand')}
+                                                      load={() => fetchOrderFile(`/api/orders/${encodeURIComponent(order.id)}/webshop-files/${encodeURIComponent(file.key)}`, String(file.fileName || 'bestand'))}
+                                                      productName={line.description}
+                                                      widthMm={line.widthMm}
+                                                      heightMm={line.heightMm}
+                                                      me={sessionRole === 'branch' ? currentPerson : ''}
+                                                      canPrepress={can('prepress')}
+                                                      onChanged={fetchAdminOrders}
+                                                    />
+                                                  )}
+                                                  </div>
+                                                ))}
+                                                {can('bestanden') && lineFiles.map((file) => (
+                                                  <div key={file.id} className="mt-1 flex flex-wrap items-center gap-1.5">
+                                                    <span className="max-w-[16rem] truncate text-xs text-slate-700" title={file.fileName}>{file.fileName}</span>
+                                                    <CustomerFileImposeButton order={order} file={file} widthMm={line.widthMm} heightMm={line.heightMm} me={sessionRole === 'branch' ? currentPerson : ''} canPrepress={can('prepress')} onChanged={fetchAdminOrders} />
                                                   </div>
                                                 ))}
                                                 {(line as { tshirt?: string }).tshirt && <TshirtLineSummary json={(line as { tshirt?: string }).tshirt} />}
@@ -4361,6 +4398,23 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                   {(order.imageSrcUrl || order.backImageSrcUrl) && (
                                     <div className="space-y-2">
                                       <h6 className="text-xs font-bold text-slate-700">Drukklare bestanden (webbestelling)</h6>
+                                      {can('bestanden') && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <ImposeButton
+                                            order={order}
+                                            fileName={order.frontFileName || 'Ontwerp'}
+                                            load={() => designToPdf(order, Number(order.customWidth) || 210, Number(order.customHeight) || 297)}
+                                            productName={order.selectedProductName || order.selectedProductCategory}
+                                            widthMm={Number(order.customWidth) || 210}
+                                            heightMm={Number(order.customHeight) || 297}
+                                            bleedMm={3}
+                                            size="large"
+                                            me={sessionRole === 'branch' ? currentPerson : ''}
+                                            canPrepress={can('prepress')}
+                                            onChanged={fetchAdminOrders}
+                                          />
+                                        </div>
+                                      )}
                                 <div className="space-y-4">
                                   {/* A-Side Card wrapper */}
                                   {order.imageSrcUrl ? (
@@ -4582,7 +4636,7 @@ ${order.notes ? `<p class="meta"><b>Opmerking:</b> ${esc(order.notes)}</p>` : ''
                                   <h5 className="text-sm font-bold text-slate-900">Opmerkingen en extra info</h5>
                                   {order.clientComments && <p className="text-sm text-slate-800"><span className="font-semibold">Klant:</span> {order.clientComments}</p>}
                                   {order.internal_notes && <p className="text-sm text-amber-900"><span className="font-semibold">Intern (bon):</span> {order.internal_notes}</p>}
-                                  <ExtraSpecBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen')} canFiles={can('bestanden')} act={(body) => putOrder(order.id, body)} onChanged={fetchAdminOrders} />
+                                  <ExtraSpecBox order={order} me={sessionRole === 'branch' ? currentPerson : ''} canEdit={can('status_wijzigen')} canFiles={can('bestanden')} canPrepress={can('prepress')} act={(body) => putOrder(order.id, body)} onChanged={fetchAdminOrders} />
                                 </section>
 
                                 {Array.isArray(order.history) && order.history.length > 0 && (
