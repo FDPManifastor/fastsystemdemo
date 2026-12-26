@@ -87,8 +87,8 @@ export const NODES: MapNodeInfo[] = [
   },
   {
     id: 'bestanden', layer: 'werkplaats', name: 'Bestanden van de klant', status: 'Te testen na deploy', wire: 'bestanden',
-    summary: 'Per klantbestand: eerst pre-press check, daarna imposeren. Het origineel blijft altijd bewaard.',
-    functions: ['Stap 1: pre-press check (formaat kiezen, controleren, op maat zetten)', 'Stap 2: imposeren op SRA3 (werkt pas na de check)', 'Origineel downloaden en het op maat gezette bestand downloaden', 'Print-ready bestand bewaren voor de drukker', 'Recht “Pre-press” is nodig'],
+    summary: 'Per klantbestand: pre-press check en imposeren. Het origineel blijft altijd bewaard.',
+    functions: ['Pre-press check (formaat kiezen, controleren, op maat zetten)', 'Direct imposeren, ook zonder check', 'Origineel downloaden en het op maat gezette bestand downloaden', 'Print-ready bestand bewaren voor de drukker', 'Recht “Pre-press” is nodig'],
     path: 'src/components/OrderExtras.tsx (CustomerFilesBox)', dependsOn: ['prepress', 'imposition', 'orders'],
   },
   {
@@ -107,8 +107,8 @@ export const NODES: MapNodeInfo[] = [
   {
     id: 'imposition', layer: 'gereedschap', name: 'Imposeren (inslaan op SRA3)', status: 'Te testen na deploy', wire: 'imposition',
     summary: 'Zet meerdere exemplaren van één ontwerp op één vel.',
-    functions: ['Formaten A8 t/m A3, standaard SRA3', '4 mm tussenruimte, met of zonder snijlijnen', 'Automatisch zoveel mogelijk per vel, handmatig aanpasbaar', 'Voorbeeld en pdf-download', '“Klaar om te printen” bewaart het vel bij de opdracht'],
-    path: 'src/components/ImpositionModal.tsx, src/utils/imposition.ts', dependsOn: ['prepress'],
+    functions: ['Formaten A8 t/m A3, standaard SRA3', '4 mm tussenruimte, met of zonder snijlijnen', 'Automatisch zoveel mogelijk per vel, handmatig aanpasbaar', 'Voorbeeld en pdf-download', '“Klaar om te printen” bewaart het vel bij de opdracht', 'Knop “Imposeren” bij elk bestand van elke opdracht opent het direct, zonder eerst een pre-press check', 'Knop “Nesting” opent hetzelfde bestand in Impositie en nesting: meerdere ontwerpen, dubbelzijdig, alle papierformaten en rollen, aantal vellen'],
+    path: 'src/components/ImpositionModal.tsx, src/utils/imposition.ts, src/components/NestingTool.tsx, src/utils/nesting.ts, src/utils/nestingPdf.ts', dependsOn: ['prepress'],
   },
   {
     id: 'calc', layer: 'gereedschap', name: 'Prijscalculatoren', status: 'Te testen na deploy',

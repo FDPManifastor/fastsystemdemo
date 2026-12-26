@@ -1,4 +1,4 @@
-import { PDFDocument, clip, endPath, popGraphicsState, pushGraphicsState, rectangle, rgb } from 'pdf-lib';
+import { PDFDocument, clip, degrees, endPath, popGraphicsState, pushGraphicsState, rectangle, rgb } from 'pdf-lib';
 import type { PDFPage } from 'pdf-lib';
 
 /** Inslaan (imposition): meerdere exemplaren op één drukvel met afloop en snijlijnen. Alle maten in mm. */
@@ -112,6 +112,85 @@ export function planImposition(settings: ImpositionSettings): ImpositionPlan {
 }
 
 /**
+ * Leest uit een pdf hoe hij op het eindformaat past: ligt hij gedraaid, en hoeveel mm zit er rondom de snijrand?
+ * De snijrand komt uit de TrimBox, of anders uit een pagina die rondom evenveel groter is dan het eindformaat.
+ * Zonder eindformaat geldt het formaat van de pdf zelf.
+ */
+export async function inspectPdfArtwork(source: Uint8Array, trimWidthMm?: number, trimHeightMm?: number) {
+  const document = await PDFDocument.load(source, { ignoreEncryption: true, updateMetadata: false });
+  const page = document.getPage(0);
+  const media = page.getMediaBox();
+  const trim = page.getTrimBox();
+  const quarterTurn = page.getRotation().angle % 180 !== 0;
+  const size = (box: { width: number; height: number }) => (quarterTurn ? [box.height / MM, box.width / MM] : [box.width / MM, box.height / MM]);
+  const [pageW, pageH] = size(media);
+  const landscape = pageW > pageH;
+  const [cutW, cutH] = size(trim);
+  const long = Math.max(trimWidthMm || cutW, trimHeightMm || cutH);
+  const short = Math.min(trimWidthMm || cutW, trimHeightMm || cutH);
+  const [w, h] = landscape ? [long, short] : [short, long];
+
+  const margins = [trim.x - media.x, trim.y - media.y, media.x + media.width - trim.x - trim.width, media.y + media.height - trim.y - trim.height].map((value) => value / MM);
+  let sourceBleedMm = 0;
+  if (Math.min(...margins) > 0.3 && Math.max(...margins) - Math.min(...margins) < 0.5 && Math.abs(cutW / cutH / (w / h) - 1) < 0.02) {
+    sourceBleedMm = margins[0];
+  } else {
+    const extraW = (pageW - w) / 2;
+    const extraH = (pageH - h) / 2;
+    if (Math.abs(extraW - extraH) < 0.5 && extraW > 0.3 && extraW <= 10) sourceBleedMm = (extraW + extraH) / 2;
+  }
+  const round = (value: number) => Math.round(value * 100) / 100;
+  return { widthMm: round(w), heightMm: round(h), sourceBleedMm: round(sourceBleedMm) };
+}
+
+/** Zet afbeeldingen (jpg, één per zijde, inclusief afloop) als pagina's in een pdf, met het eindformaat als TrimBox. */
+export async function imagesToPdf(images: Uint8Array[], trimWidthMm: number, trimHeightMm: number, bleedMm: number): Promise<Uint8Array> {
+  const output = await PDFDocument.create();
+  for (const bytes of images) {
+    const image = await output.embedJpg(bytes);
+    const page = output.addPage([(trimWidthMm + 2 * bleedMm) * MM, (trimHeightMm + 2 * bleedMm) * MM]);
+    page.drawImage(image, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
+    page.setTrimBox(bleedMm * MM, bleedMm * MM, trimWidthMm * MM, trimHeightMm * MM);
+  }
+  return output.save();
+}
+
+/** Hoeveel graden een jpg (foto van een telefoon) met de klok mee gedraaid moet worden; pdf-lib kijkt daar zelf niet naar. */
+function jpegRotation(bytes: Uint8Array): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 2;
+  while (offset + 10 < view.byteLength && view.getUint8(offset) === 0xff) {
+    const marker = view.getUint8(offset + 1);
+    if (marker === 0xda) break;
+    const length = view.getUint16(offset + 2);
+    if (marker === 0xe1 && view.getUint32(offset + 4) === 0x45786966) {
+      const tiff = offset + 10;
+      if (tiff + 8 > view.byteLength) return 0;
+      const little = view.getUint16(tiff) === 0x4949;
+      const directory = tiff + view.getUint32(tiff + 4, little);
+      if (directory + 2 > view.byteLength) return 0;
+      const count = view.getUint16(directory, little);
+      for (let index = 0; index < count; index += 1) {
+        const entry = directory + 2 + index * 12;
+        if (entry + 12 > view.byteLength) return 0;
+        if (view.getUint16(entry, little) === 0x0112) return ({ 3: 180, 6: 90, 8: 270 } as Record<number, number>)[view.getUint16(entry + 8, little)] || 0;
+      }
+      return 0;
+    }
+    offset += 2 + length;
+  }
+  return 0;
+}
+
+/** Plek en draaiing voor pdf-lib, zodat het ontwerp met de klok mee gedraaid precies in het vak (x, y, width, height) komt. */
+function rotatedBox(rotation: number, x: number, y: number, width: number, height: number) {
+  if (rotation === 90) return { x, y: y + height, width: height, height: width, rotate: degrees(-90) };
+  if (rotation === 180) return { x: x + width, y: y + height, width, height, rotate: degrees(180) };
+  if (rotation === 270) return { x: x + width, y, width: height, height: width, rotate: degrees(90) };
+  return { x, y, width, height };
+}
+
+/**
  * Bouwt de ingeslagen pdf. Het bronbestand (pdf, png of jpg) wordt per exemplaar gecentreerd
  * en vullend in het vak (eindformaat + afloop) geplaatst en op de afloop afgesneden.
  * Voor een pdf met meerdere pagina's komt er één vel per pagina (bijv. voor- en achterzijde).
@@ -129,19 +208,23 @@ export async function buildImposedPdf(source: Uint8Array, fileType: string, sett
     const sourceDocument = await PDFDocument.load(source, { ignoreEncryption: true });
     const indices = sourceDocument.getPageIndices().slice(0, 50);
     const embedded = await output.embedPdf(sourceDocument, indices);
-    embedded.forEach((embeddedPage) => {
+    embedded.forEach((embeddedPage, index) => {
+      const rotation = ((sourceDocument.getPage(indices[index]).getRotation().angle % 360) + 360) % 360;
+      const quarterTurn = rotation % 180 !== 0;
       artworks.push({
-        width: embeddedPage.width,
-        height: embeddedPage.height,
-        draw: (page, x, y, width, height) => page.drawPage(embeddedPage, { x, y, width, height }),
+        width: quarterTurn ? embeddedPage.height : embeddedPage.width,
+        height: quarterTurn ? embeddedPage.width : embeddedPage.height,
+        draw: (page, x, y, width, height) => page.drawPage(embeddedPage, rotatedBox(rotation, x, y, width, height)),
       });
     });
   } else {
     const image = fileType === 'image/png' ? await output.embedPng(source) : await output.embedJpg(source);
+    const rotation = fileType === 'image/png' ? 0 : jpegRotation(source);
+    const quarterTurn = rotation % 180 !== 0;
     artworks.push({
-      width: image.width,
-      height: image.height,
-      draw: (page, x, y, width, height) => page.drawImage(image, { x, y, width, height }),
+      width: quarterTurn ? image.height : image.width,
+      height: quarterTurn ? image.width : image.height,
+      draw: (page, x, y, width, height) => page.drawImage(image, rotatedBox(rotation, x, y, width, height)),
     });
   }
   if (artworks.length === 0) throw new Error('Het bestand bevat geen pagina\'s.');

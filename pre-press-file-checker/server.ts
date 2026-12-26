@@ -2,6 +2,8 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import { Readable } from "stream";
+import { pipeline } from "stream/promises";
 import { createServer as createViteServer } from "vite";
 import { createStorage, type NewFile, type Order } from "./storage";
 import { withOrderNotifications } from "./orderNotifications";
@@ -9,7 +11,7 @@ import { setupPortalAnalytics } from "./portalAnalytics";
 import { createCatalog } from "./catalog";
 import { createProjectMap } from "./projectMap";
 import { detectSize, parseWeborderEmail, webshopUploadUrl, type WeborderLine } from "./weborder";
-import { WEBSHOP_KEY, readWebshopOrder, statusAt, webshopReady, withWebshopStatus } from "./webshopOrders";
+import { WEBSHOP_KEY, readWebshopOrder, statusAt, webshopReady, webshopUrl, withWebshopStatus } from "./webshopOrders";
 import { KNOWN_STATUSES, customerStatusText, statusLabel } from "./src/utils/statuses";
 import { FINISH_CHECKLIST, FINISH_STATUSES, REPRINT_CAUSES } from "./src/utils/production";
 import { calculateTshirtPrice, normalizeTshirtLineJson, parseTshirtDesigns, parseTshirtSpec, printsFromDesigns } from "./src/utils/tshirtPricing";
@@ -513,6 +515,9 @@ async function startServer() {
    * Ontwerpafbeeldingen (tot 6 MB per kant) gaan niet in de orderlijst mee: de werkplaats krijgt
    * een adres waar de afbeelding los wordt opgehaald (/api/orders/:id/design/front|back).
    */
+  /** Vaste, korte naam voor een webshopbestand, zodat de geheime link niet in een webadres of log komt. */
+  const webshopFileKey = (url: unknown) => crypto.createHash("sha256").update(String(url)).digest("hex").slice(0, 24);
+
   function serializeAdminOrder(order: any) {
     const { hasFrontImage, hasBackImage, ...result } = order;
     const front = hasFrontImage ?? Boolean(order.imageSrcUrl);
@@ -522,6 +527,9 @@ async function startServer() {
     result.backImageSrcUrl = back ? `/api/orders/${id}/design/back` : null;
     if (Array.isArray(order.customerFiles)) {
       result.customerFiles = order.customerFiles.map(({ dataUrl: _dataUrl, ...file }: any) => file);
+    }
+    if (Array.isArray(order.webshopFiles)) {
+      result.webshopFiles = order.webshopFiles.map((file: any) => ({ ...file, key: webshopFileKey(file?.url) }));
     }
     return result;
   }
@@ -837,6 +845,59 @@ async function startServer() {
     if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
     return null;
+  }
+
+  /**
+   * Opent een webshopbestand als stroom (tot 100 MB, dus niet eerst helemaal in het geheugen).
+   * De nieuwe webshop verwijst door naar zijn opslag; bij de oude moet ook de doorverwijzing in de uploadmap blijven.
+   */
+  async function openWebshopFile(startUrl: unknown): Promise<{ stream: Readable; fileType: string } | { error: string }> {
+    const newShop = webshopUrl(startUrl);
+    let url = newShop || webshopUploadUrl(String(startUrl));
+    if (!url) return { error: "De link wijst niet naar de webshop." };
+    const { protocol } = new URL(url);
+    // Alleen wachten op het antwoord heeft een grens; de webshop kan eerst wakker moeten worden.
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 85000);
+    try {
+      for (let hop = 0; hop < 4; hop++) {
+        const response: Response = await fetch(url, { redirect: "manual", signal: abort.signal, headers: { "user-agent": "FD-Werkplaats/1.0" } });
+        if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel();
+          const next: URL = new URL(response.headers.get("location") || "", url);
+          const allowed: string | null = newShop ? (next.protocol === protocol ? next.toString() : null) : webshopUploadUrl(next.toString());
+          if (!allowed) return { error: "De webshop verwijst door naar een onbekend adres." };
+          url = allowed;
+          continue;
+        }
+        if (!response.ok || !response.body) {
+          await response.body?.cancel();
+          return { error: response.status === 404 ? "Dit bestand staat niet meer in de webshop. De klant heeft het vervangen of verwijderd." : `De webshop gaf fout ${response.status}. Probeer het opnieuw.` };
+        }
+        const chunks = (response.body as any)[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
+        let head = Buffer.alloc(0);
+        while (head.length < 8) {
+          const { value, done } = await chunks.next();
+          if (done) break;
+          head = Buffer.concat([head, value]);
+        }
+        const fileType = sniffFileType(head);
+        if (!fileType) {
+          await chunks.return?.();
+          return { error: "Dit bestand is geen PDF, PNG of JPG en kan niet worden geïmposeerd." };
+        }
+        const stream = Readable.from((async function* () {
+          yield head;
+          yield* { [Symbol.asyncIterator]: () => chunks };
+        })(), { objectMode: false });
+        return { stream, fileType };
+      }
+      return { error: "De webshop verwijst te vaak door." };
+    } catch {
+      return { error: "De webshop is niet bereikbaar. Probeer het over een minuut opnieuw." };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Haalt één geüpload bestand op uit de webshop. Alleen adressen van de eigen webshop, ook na een doorverwijzing. */
@@ -1389,6 +1450,24 @@ async function startServer() {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     return res.type(file.fileType).attachment(file.fileName).send(file.data);
+  }));
+
+  // Bestand dat nog in de webshop staat, doorgegeven aan de browser om te imposeren. Het wordt hier niet bewaard.
+  app.get("/api/orders/:id/webshop-files/:key", requireStaffSession, asyncRoute(async (req, res) => {
+    if (!hasPerm(res.locals.session, "bestanden")) return denyPerm(res);
+    const order: any = await storage.getOrder(req.params.id);
+    if (!order || !canSeeOrder(order, res.locals.session)) return res.status(404).json({ error: "Opdracht niet gevonden." });
+    const file = (Array.isArray(order.webshopFiles) ? order.webshopFiles : []).find((item: any) => webshopFileKey(item?.url) === req.params.key);
+    if (!file) return res.status(404).json({ error: "Dit bestand hoort niet meer bij de opdracht. Vernieuw de pagina." });
+    const result = await openWebshopFile(file.url);
+    if ("error" in result) return res.status(502).json({ error: result.error });
+    res.type(result.fileType);
+    try {
+      await pipeline(result.stream, res);
+    } catch (error) {
+      console.warn("[webshop] Bestand doorgeven afgebroken:", (error as Error).message);
+      res.destroy();
+    }
   }));
 
   // Extra bijlagen bij een opdracht (intern; de klant ziet ze niet).

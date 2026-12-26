@@ -1,8 +1,11 @@
 import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FileThumb, TicketPrepressModal, getUploadFileType, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL, readFileAsDataUrl } from './ticket/TicketTools';
+import { createPortal } from 'react-dom';
+import type { NestingSource } from './NestingTool';
 import { formatWhen, helpRequestsOf, orderProgress, type AnyOrder } from '../utils/orderProgress';
 
 const ImpositionModal = lazy(() => import('./ImpositionModal'));
+const NestingTool = lazy(() => import('./NestingTool'));
 
 type Act = (body: Record<string, unknown>) => Promise<boolean>;
 
@@ -442,7 +445,7 @@ export function HelpRequestBox({ order, staff, me, isAdmin, canAsk, act }: { ord
 }
 
 /** Extra info + extra bijlagen bij de productspecificatie; altijd direct zichtbaar. */
-export function ExtraSpecBox({ order, me, canEdit, canFiles, act, onChanged }: { order: AnyOrder; me: string; canEdit: boolean; canFiles: boolean; act: Act; onChanged: () => void }) {
+export function ExtraSpecBox({ order, me, canEdit, canFiles, canPrepress, act, onChanged }: { order: AnyOrder; me: string; canEdit: boolean; canFiles: boolean; canPrepress: boolean; act: Act; onChanged: () => void }) {
   const saved = String(order.extraInfo || '');
   const [text, setText] = useState(saved);
   const [dirty, setDirty] = useState(false);
@@ -527,7 +530,8 @@ export function ExtraSpecBox({ order, me, canEdit, canFiles, act, onChanged }: {
                   <p className="truncate text-sm font-bold text-slate-800" title={file.fileName}>{file.fileName}</p>
                   <p className="text-[11px] text-slate-500">{file.label ? `${file.label} · ` : ''}{file.by ? `${file.by} · ` : ''}{formatWhen(file.uploadedAt)}</p>
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {canFiles && <ImposeButton order={order} fileName={file.fileName} load={() => fetchOrderFile(url, file.fileName)} productName={file.fileName} size="large" me={me} canPrepress={canPrepress} onChanged={onChanged} />}
                   <a href={url} className="inline-flex min-h-[40px] items-center rounded-lg bg-sky-700 px-4 text-sm font-bold text-white hover:bg-sky-800">Open</a>
                   {canFiles && <button type="button" onClick={() => remove(file)} aria-label={`${file.fileName} verwijderen`} className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-bold text-slate-600 hover:bg-rose-50">🗑</button>}
                 </div>
@@ -630,9 +634,171 @@ const PAPER_FOR_CHECK = [
   { id: 'A5', width: 148, height: 210 }, { id: 'A4', width: 210, height: 297 }, { id: 'A3', width: 297, height: 420 },
 ];
 
-/** Bestanden van de klant: eerst pre-press check (origineel blijft bewaard), daarna imposeren. */
+async function sendJson(path: string, body: Record<string, unknown>, me: string, method = 'POST'): Promise<string | null> {
+  const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ...body, actingAs: me || undefined }) });
+  if (!response.ok) return ((await response.json().catch(() => ({}))) as any).error || 'Opslaan is mislukt.';
+  return null;
+}
+
+/** Bewaart een ingeslagen vel bij de opdracht als "klaar om te printen". Geeft een foutmelding terug als het niet lukt. */
+async function savePrintReady(order: AnyOrder, me: string, onChanged: () => void, pdf: Uint8Array, fileName: string, note: string): Promise<string | null> {
+  if (pdf.length > 20 * 1024 * 1024) return 'Het ingeslagen bestand is groter dan 20 MB en kan niet bij de opdracht worden bewaard. Gebruik "Alleen pdf downloaden".';
+  try {
+    const failure = await sendJson(`/api/orders/${encodeURIComponent(order.id)}/attachments`, { file: { fileName, fileType: 'application/pdf', dataUrl: `data:application/pdf;base64,${toBase64(pdf)}` }, label: note, printReady: true }, me);
+    if (!failure) onChanged();
+    return failure;
+  } catch {
+    return 'De server is niet bereikbaar.';
+  }
+}
+
+/** Haalt een bestand op dat bij de opdracht hoort. */
+export async function fetchOrderFile(url: string, fileName: string): Promise<File> {
+  const response = await fetch(url, { credentials: 'include' });
+  if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as any).error || 'Het bestand kon niet worden opgehaald.');
+  const blob = await response.blob();
+  return new File([blob], fileName, { type: blob.type });
+}
+
+export const orderFileUrl = (order: AnyOrder, fileId: string) => `/api/orders/${encodeURIComponent(order.id)}/files/${encodeURIComponent(fileId)}`;
+
+/** Hoeveel stuks er gedrukt moeten worden: "1× Flyers — Oplage: 500" uit de webshop zijn er 500. */
+export function printRun(line: AnyOrder): number {
+  const run = /oplage:\s*(\d{1,3}(?:\.\d{3})+|\d+)/i.exec(String(line.description || ''));
+  return Math.max(1, Math.round((Number(line.quantity) || 1) * (run ? Number(run[1].replace(/\./g, '')) : 1)));
+}
+
+/** Klein formaat voor in de productregel, groot voor naast andere knoppen. */
+const IMPOSE_SIZES = {
+  small: 'min-h-[32px] rounded-md px-3 text-xs',
+  large: 'min-h-[40px] rounded-lg px-4 text-sm',
+};
+
+/** De tool "Impositie en nesting" over het hele scherm, met het bestand van de opdracht erin. */
+function NestingScreen({ source, onPrintReady, onClose }: { source: NestingSource; onPrintReady: (pdf: Uint8Array, fileName: string, note: string) => Promise<string | null>; onClose: () => void }) {
+  const [initial] = useState([source]);
+  useEffect(() => {
+    const before = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = before; };
+  }, []);
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={`Nesting van ${source.name}`} className="fixed inset-0 z-50 overflow-y-auto bg-slate-100">
+      <NestingTool initial={initial} onPrintReady={onPrintReady} onClose={onClose} />
+    </div>,
+    document.body,
+  );
+}
+
+/** Knoppen bij een bestand van een opdracht: haalt het op en opent het direct in het imposeerscherm of in de nestingtool. */
+export function ImposeButton({ order, fileName, load, productName, widthMm, heightMm, bleedMm, quantity, size = 'small', me, canPrepress, onChanged }: {
+  order: AnyOrder;
+  fileName: string;
+  load: () => Promise<File>;
+  productName?: string;
+  /** Eindformaat volgens de opdracht; onbekend = het formaat van de pdf. */
+  widthMm?: number;
+  heightMm?: number;
+  /** Afloop die zeker rondom in het bestand zit; anders wordt die uit de pdf gelezen. */
+  bleedMm?: number;
+  /** Aantal stuks dat gedrukt moet worden, voor de nestingtool. */
+  quantity?: number;
+  size?: keyof typeof IMPOSE_SIZES;
+  me: string;
+  canPrepress: boolean;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState<'' | 'impose' | 'nest'>('');
+  const [error, setError] = useState('');
+  const [nesting, setNesting] = useState<NestingSource | null>(null);
+  const [artwork, setArtwork] = useState<{ file: File; width?: number; height?: number; sourceBleedMm: number } | null>(null);
+
+  const open = async (tool: 'impose' | 'nest') => {
+    setBusy(tool);
+    setError('');
+    try {
+      const file = await load();
+      const known = Number(widthMm) > 0 && Number(heightMm) > 0;
+      let width = known ? Number(widthMm) : undefined, height = known ? Number(heightMm) : undefined;
+      if (tool === 'nest') {
+        setNesting({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), quantity, widthMm: width, heightMm: height, bleedMm, label: String(order.order_number || order.id) });
+        return;
+      }
+      let sourceBleedMm = 0;
+      // Ligt het ontwerp anders dan het product op de bon, dan volgt het vel het ontwerp.
+      if (file.type === 'application/pdf') {
+        const { inspectPdfArtwork } = await import('../utils/imposition');
+        const found = await inspectPdfArtwork(new Uint8Array(await file.arrayBuffer()), width, height);
+        width = found.widthMm;
+        height = found.heightMm;
+        sourceBleedMm = bleedMm ?? found.sourceBleedMm;
+      } else if (width && height) {
+        const image = await createImageBitmap(file);
+        if (image.width > image.height !== width > height) [width, height] = [height, width];
+        image.close();
+      }
+      setArtwork({ file, width, height, sourceBleedMm });
+    } catch (reason) {
+      setError(reason instanceof TypeError ? 'Het bestand kon niet worden opgehaald. Probeer het opnieuw.' : reason instanceof Error ? reason.message : 'Het bestand kon niet worden geopend.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <>
+      <button type="button" disabled={!canPrepress || !!busy} onClick={() => open('impose')} title={canPrepress ? `${fileName} openen in Imposeren` : 'Imposeren mag alleen met het recht “Pre-press”. Vraag de beheerder.'} className={`inline-flex items-center justify-center bg-[#e31c24] font-bold text-white hover:bg-[#b8141a] disabled:opacity-50 ${IMPOSE_SIZES[size]}`}>
+        {busy === 'impose' ? 'Bestand ophalen…' : 'Imposeren'}
+      </button>
+      <button type="button" disabled={!canPrepress || !!busy} onClick={() => open('nest')} title={canPrepress ? `${fileName} openen in Impositie en nesting` : 'Nesting mag alleen met het recht “Pre-press”. Vraag de beheerder.'} className={`inline-flex items-center justify-center bg-slate-900 font-bold text-white hover:bg-slate-700 disabled:opacity-50 ${IMPOSE_SIZES[size]}`}>
+        {busy === 'nest' ? 'Bestand ophalen…' : 'Nesting'}
+      </button>
+      {error && <p role="alert" className="w-full text-xs font-semibold text-rose-700">{error}</p>}
+      {nesting && (
+        <Suspense fallback={null}>
+          <NestingScreen source={nesting} onPrintReady={(pdf, name, note) => savePrintReady(order, me, onChanged, pdf, name, note)} onClose={() => setNesting(null)} />
+        </Suspense>
+      )}
+      {artwork && (
+        <Suspense fallback={null}>
+          <ImpositionModal
+            file={artwork.file}
+            fileName={artwork.file.name}
+            fileType={artwork.file.type}
+            productName={productName}
+            defaultWidthMm={artwork.width}
+            defaultHeightMm={artwork.height}
+            sourceBleedMm={artwork.sourceBleedMm}
+            defaultBleedMm={Math.min(3, artwork.sourceBleedMm)}
+            onPrintReady={(pdf, name, note) => savePrintReady(order, me, onChanged, pdf, name, note)}
+            onClose={() => setArtwork(null)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+/** Imposeren van een bestand van de klant: het op maat gezette bestand als dat er is, anders het origineel. */
+export function CustomerFileImposeButton({ order, file, widthMm, heightMm, ...rest }: { order: AnyOrder; file: AnyOrder; widthMm?: number; heightMm?: number; quantity?: number; size?: 'small' | 'large'; me: string; canPrepress: boolean; onChanged: () => void }) {
+  const processed = file.prepress?.processedId ? (Array.isArray(order.extraFiles) ? order.extraFiles : []).find((item: AnyOrder) => item.id === file.prepress.processedId) : undefined;
+  const source = processed || file;
+  return (
+    <ImposeButton
+      order={order}
+      fileName={source.fileName}
+      load={() => fetchOrderFile(orderFileUrl(order, source.id), source.fileName)}
+      productName={file.productName || order.selectedProductName}
+      widthMm={widthMm}
+      heightMm={heightMm}
+      bleedMm={processed ? Number(file.prepress.bleedMm) || 0 : undefined}
+      {...rest}
+    />
+  );
+}
+
+/** Bestanden van de klant: pre-press check (origineel blijft bewaard) en imposeren. */
 export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: { order: AnyOrder; lines: AnyOrder[]; me: string; canPrepress: boolean; onChanged: () => void }) {
-  const [imposeId, setImposeId] = useState<string | null>(null);
   const [check, setCheck] = useState<{ file: AnyOrder; blob: File; width: number; height: number } | null>(null);
   const [sizeChoice, setSizeChoice] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -640,7 +806,7 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
   const files: AnyOrder[] = Array.isArray(order.customerFiles) ? order.customerFiles : [];
   const extra: AnyOrder[] = Array.isArray(order.extraFiles) ? order.extraFiles : [];
   if (files.length === 0) return null;
-  const fileUrl = (id: string) => `/api/orders/${encodeURIComponent(order.id)}/files/${encodeURIComponent(id)}`;
+  const fileUrl = (id: string) => orderFileUrl(order, id);
 
   const knownSize = (file: AnyOrder, line?: AnyOrder) => {
     const w = Number(line?.widthMm || order.customWidth);
@@ -669,11 +835,7 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
     }
   };
 
-  const post = async (path: string, body: Record<string, unknown>, method = 'POST') => {
-    const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ ...body, actingAs: me || undefined }) });
-    if (!response.ok) return ((await response.json().catch(() => ({}))) as any).error || 'Opslaan is mislukt.';
-    return null;
-  };
+  const post = (path: string, body: Record<string, unknown>, method = 'POST') => sendJson(path, body, me, method);
 
   const finishCheck = async (outcome: { ok: boolean; note: string; file?: File; bleedMm?: number }) => {
     if (!check) return;
@@ -695,21 +857,10 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
     onChanged();
   };
 
-  const savePrintReady = async (pdf: Uint8Array, fileName: string, note: string): Promise<string | null> => {
-    if (pdf.length > 20 * 1024 * 1024) return 'Het ingeslagen bestand is groter dan 20 MB en kan niet bij de opdracht worden bewaard. Gebruik "Alleen pdf downloaden".';
-    try {
-      const failure = await post(`/api/orders/${encodeURIComponent(order.id)}/attachments`, { file: { fileName, fileType: 'application/pdf', dataUrl: `data:application/pdf;base64,${toBase64(pdf)}` }, label: note, printReady: true });
-      if (!failure) onChanged();
-      return failure;
-    } catch {
-      return 'De server is niet bereikbaar.';
-    }
-  };
-
   return (
     <section className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
       <h5 className="text-xs font-bold uppercase tracking-widest text-slate-700">Bestanden van de klant</h5>
-      <p className="text-[11px] text-slate-500">Stap 1: pre-press check. Stap 2: imposeren. Het originele bestand blijft altijd bewaard.</p>
+      <p className="text-[11px] text-slate-500">Je kunt elk bestand direct imposeren. Een pre-press check vooraf zet het precies op maat. Het originele bestand blijft altijd bewaard.</p>
       {message && <p role="status" className="rounded-lg border border-slate-200 bg-white p-2 text-xs font-semibold text-slate-800">{message}</p>}
       {files.map((file) => {
         const line = lines.find((item) => item.id && item.id === file.productLineId);
@@ -718,7 +869,9 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
         const known = knownSize(file, line);
         const detected = detectedId(file);
         const choice = sizeChoice[file.id] || (known ? 'order' : detected || 'A4');
-        const sourceId = processed ? processed.id : file.id;
+        const chosenSize = choice === 'order' ? known : PAPER_FOR_CHECK.find((item) => item.id === choice);
+        // Zonder formaat op de opdracht en zonder eigen keuze is het formaat van de pdf zelf het beste begin.
+        const imposeSize = known || detected || prepress || sizeChoice[file.id] ? chosenSize : undefined;
         return (
           <div key={file.id} className="space-y-3 rounded-lg bg-white p-3">
             <div className="flex items-center gap-3">
@@ -731,14 +884,14 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
               </div>
             </div>
 
-            <div className={`rounded-lg border p-2.5 text-xs ${prepress ? (prepress.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900') : 'border-rose-200 bg-rose-50 text-rose-900'}`}>
+            <div className={`rounded-lg border p-2.5 text-xs ${prepress ? (prepress.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900') : 'border-slate-200 bg-slate-50 text-slate-700'}`}>
               {prepress ? (
                 <>
                   <p className="font-bold">{prepress.ok ? '✓ Pre-press check gedaan' : '⚠ Pre-press check gedaan, met aandachtspunten'} · {processed ? 'op maat gezet' : 'origineel gebruikt'}</p>
                   <p className="mt-0.5">{[prepress.by, formatWhen(prepress.at)].filter(Boolean).join(' · ')}{prepress.note ? ` · ${prepress.note}` : ''}</p>
                 </>
               ) : (
-                <p className="font-bold">Nog geen pre-press check. Doe eerst de check, daarna kun je imposeren.</p>
+                <p className="font-bold">Nog geen pre-press check gedaan.</p>
               )}
             </div>
 
@@ -752,31 +905,15 @@ export function CustomerFilesBox({ order, lines, me, canPrepress, onChanged }: {
               </label>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2">
               <button type="button" disabled={!canPrepress || busyId === file.id} onClick={() => startCheck(file, line)} className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-50">
                 {busyId === file.id ? 'Bezig…' : prepress ? '🔍 Check opnieuw' : '🔍 Pre-press check'}
               </button>
-              <button type="button" disabled={!canPrepress || !prepress} onClick={() => setImposeId(file.id)} title={prepress ? '' : 'Doe eerst de pre-press check'} className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-[#e31c24] px-4 text-sm font-bold text-white hover:bg-[#b8141a] disabled:opacity-40">🧩 Imposeren (SRA3)</button>
+              <CustomerFileImposeButton order={order} file={file} widthMm={imposeSize?.width} heightMm={imposeSize?.height} quantity={line ? printRun(line) : Number(file.productQuantity || order.clientQuantity) || 1} size="large" me={me} canPrepress={canPrepress} onChanged={onChanged} />
               <a href={fileUrl(file.id)} className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 hover:bg-slate-50">⬇ Origineel downloaden</a>
             </div>
             {processed && <a href={fileUrl(processed.id)} className="inline-block text-[11px] font-bold text-slate-700 underline">Op maat gezet bestand downloaden ({processed.fileName})</a>}
             {!canPrepress && <p className="text-[11px] text-slate-500">Check en imposeren mogen alleen met het recht “Pre-press”. Vraag de beheerder.</p>}
-
-            {imposeId === file.id && (
-              <Suspense fallback={null}>
-                <ImpositionModal
-                  fileUrl={fileUrl(sourceId)}
-                  fileName={processed ? processed.fileName : file.fileName}
-                  fileType={processed ? 'application/pdf' : file.fileType}
-                  productName={file.productName || order.selectedProductName}
-                  defaultWidthMm={processed || prepress ? (known?.width || PAPER_FOR_CHECK.find((item) => item.id === choice)?.width) : known?.width}
-                  defaultHeightMm={processed || prepress ? (known?.height || PAPER_FOR_CHECK.find((item) => item.id === choice)?.height) : known?.height}
-                  sourceBleedMm={processed ? Number(prepress?.bleedMm) || 0 : 0}
-                  onPrintReady={savePrintReady}
-                  onClose={() => setImposeId(null)}
-                />
-              </Suspense>
-            )}
           </div>
         );
       })}
